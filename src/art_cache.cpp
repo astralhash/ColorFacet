@@ -1,5 +1,7 @@
 #include "pch.h"
 #include "art_cache.h"
+#include "art_downloader.h"
+#include "downloader_config.h"
 
 namespace colorfacet {
 
@@ -41,6 +43,22 @@ void ArtCache::stop() {
     }
     m_workers.clear();
     clear();
+}
+
+void ArtCache::invalidate_no_art_for_prefix(const std::string& path_prefix, ArtType art_type) {
+    if (path_prefix.empty()) return;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto it = m_lru.begin(); it != m_lru.end(); ) {
+        if (it->first.art_type == art_type &&
+            it->second && it->second->no_art &&
+            it->first.path.size() >= path_prefix.size() &&
+            _strnicmp(it->first.path.c_str(), path_prefix.c_str(), path_prefix.size()) == 0) {
+            m_map.erase(it->first);
+            it = m_lru.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 void ArtCache::clear() {
@@ -102,6 +120,22 @@ void ArtCache::worker_loop() {
 
         auto decoded = decode_track_art(wic.Get(), job.track, job.key.art_type, job.key.bucket_px);
 
+        // If no local artwork was found and auto-download is enabled, enqueue a background download
+        if (decoded && decoded->no_art) {
+            DownloaderSettings ds = get_downloader_settings();
+            bool should_dl = (job.key.art_type == ArtType::FrontCover && ds.auto_download_album) ||
+                             (job.key.art_type == ArtType::Artist && ds.auto_download_artist);
+            if (should_dl) {
+                DownloadRequest dreq;
+                dreq.art_key = job.key.path;
+                dreq.track = job.track;
+                dreq.art_type = job.key.art_type;
+                dreq.manual = false;
+                dreq.notify_hwnd = job.notify_hwnd;
+                ArtDownloader::get().enqueue(std::move(dreq));
+            }
+        }
+
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             m_in_flight.erase(job.key);
@@ -158,78 +192,255 @@ std::shared_ptr<const DecodedImage> ArtCache::decode_track_art(
         if (ext.is_valid()) {
             ext->query(art_guid, art_data, m_abort);
         }
+    } catch (const exception_aborted&) {
+        return empty_img();
     } catch (...) {
-        return empty_img();
+        // album_art_manager_v2 throws exception_album_art_not_found when no art matches;
+        // fall through to direct local-file fallback!
+        art_data.release();
     }
 
-    if (!art_data.is_valid() || art_data->get_size() == 0) {
-        return empty_img();
-    }
+    auto try_decode_bytes = [&](const void* ptr, size_t sz) -> std::shared_ptr<const DecodedImage> {
+        if (!ptr || sz == 0) return nullptr;
+        ComPtr<IWICStream> stream;
+        if (FAILED(wic->CreateStream(stream.GetAddressOf()))) return nullptr;
+        if (FAILED(stream->InitializeFromMemory(
+                static_cast<WICInProcPointer>(const_cast<void*>(ptr)),
+                static_cast<DWORD>(sz)))) {
+            return nullptr;
+        }
+        ComPtr<IWICBitmapDecoder> decoder;
+        if (FAILED(wic->CreateDecoderFromStream(
+                stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, decoder.GetAddressOf()))) {
+            return nullptr;
+        }
+        ComPtr<IWICBitmapFrameDecode> frame;
+        if (FAILED(decoder->GetFrame(0, frame.GetAddressOf()))) return nullptr;
 
-    ComPtr<IWICStream> stream;
-    if (FAILED(wic->CreateStream(stream.GetAddressOf()))) return empty_img();
-    if (FAILED(stream->InitializeFromMemory(
-            static_cast<WICInProcPointer>(const_cast<void*>(art_data->get_ptr())),
-            static_cast<DWORD>(art_data->get_size())))) {
-        return empty_img();
-    }
+        UINT src_w = 0, src_h = 0;
+        if (FAILED(frame->GetSize(&src_w, &src_h)) || src_w == 0 || src_h == 0) {
+            return nullptr;
+        }
 
-    ComPtr<IWICBitmapDecoder> decoder;
-    if (FAILED(wic->CreateDecoderFromStream(
-            stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, decoder.GetAddressOf()))) {
-        return empty_img();
-    }
+        UINT dst_w = src_w, dst_h = src_h;
+        if (src_w > max_px || src_h > max_px) {
+            double scale = std::min(static_cast<double>(max_px) / src_w,
+                                    static_cast<double>(max_px) / src_h);
+            dst_w = std::max<UINT>(1, static_cast<UINT>(std::round(src_w * scale)));
+            dst_h = std::max<UINT>(1, static_cast<UINT>(std::round(src_h * scale)));
+        }
 
-    ComPtr<IWICBitmapFrameDecode> frame;
-    if (FAILED(decoder->GetFrame(0, frame.GetAddressOf()))) return empty_img();
+        ComPtr<IWICBitmapSource> source = frame;
+        if (dst_w != src_w || dst_h != src_h) {
+            ComPtr<IWICBitmapScaler> scaler;
+            if (SUCCEEDED(wic->CreateBitmapScaler(scaler.GetAddressOf())) &&
+                SUCCEEDED(scaler->Initialize(frame.Get(), dst_w, dst_h, WICBitmapInterpolationModeFant))) {
+                source = scaler;
+            } else {
+                dst_w = src_w;
+                dst_h = src_h;
+            }
+        }
 
-    UINT src_w = 0, src_h = 0;
-    if (FAILED(frame->GetSize(&src_w, &src_h)) || src_w == 0 || src_h == 0) {
-        return empty_img();
-    }
+        ComPtr<IWICFormatConverter> converter;
+        if (FAILED(wic->CreateFormatConverter(converter.GetAddressOf()))) return nullptr;
+        if (FAILED(converter->Initialize(
+                source.Get(),
+                GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                nullptr,
+                0.0,
+                WICBitmapPaletteTypeCustom))) {
+            return nullptr;
+        }
 
-    UINT dst_w = src_w;
-    UINT dst_h = src_h;
-    if (src_w > max_px || src_h > max_px) {
-        double scale = std::min(static_cast<double>(max_px) / src_w,
-                                static_cast<double>(max_px) / src_h);
-        dst_w = std::max<UINT>(1, static_cast<UINT>(std::round(src_w * scale)));
-        dst_h = std::max<UINT>(1, static_cast<UINT>(std::round(src_h * scale)));
-    }
+        auto res = std::make_shared<DecodedImage>();
+        res->width = dst_w;
+        res->height = dst_h;
+        res->pixels.resize(static_cast<size_t>(dst_w) * dst_h * 4);
+        const UINT stride = dst_w * 4;
+        if (FAILED(converter->CopyPixels(nullptr, stride, static_cast<UINT>(res->pixels.size()), res->pixels.data()))) {
+            return nullptr;
+        }
+        return res;
+    };
 
-    ComPtr<IWICBitmapSource> source = frame;
-    if (dst_w != src_w || dst_h != src_h) {
-        ComPtr<IWICBitmapScaler> scaler;
-        if (SUCCEEDED(wic->CreateBitmapScaler(scaler.GetAddressOf())) &&
-            SUCCEEDED(scaler->Initialize(frame.Get(), dst_w, dst_h, WICBitmapInterpolationModeFant))) {
-            source = scaler;
-        } else {
-            dst_w = src_w;
-            dst_h = src_h;
+    if (art_data.is_valid() && art_data->get_size() > 0) {
+        if (auto res = try_decode_bytes(art_data->get_ptr(), art_data->get_size())) {
+            return res;
         }
     }
 
-    ComPtr<IWICFormatConverter> converter;
-    if (FAILED(wic->CreateFormatConverter(converter.GetAddressOf()))) return empty_img();
-    if (FAILED(converter->Initialize(
-            source.Get(),
-            GUID_WICPixelFormat32bppPBGRA,
-            WICBitmapDitherTypeNone,
-            nullptr,
-            0.0,
-            WICBitmapPaletteTypeCustom))) {
-        return empty_img();
+    // Direct local-file fallback for FrontCover & Artist (handles folder.jpg, cover.jpg,
+    // artist.jpg, multi-disc parent folders ..\folder.jpg, parent artist folders ..\artist.jpg,
+    // and long paths > 240 chars even if not matched by foobar2000's album_art_manager_v2).
+    if (art_type == ArtType::FrontCover || art_type == ArtType::Artist) {
+        const char* raw_path = track->get_path();
+        if (raw_path && strncmp(raw_path, "file://", 7) == 0) {
+            std::wstring wp = utf8_to_wide(raw_path + 7);
+            for (wchar_t& c : wp) if (c == L'/') c = L'\\';
+            size_t s1 = wp.find_last_of(L'\\');
+            if (s1 != std::wstring::npos) {
+                DownloaderSettings ds = get_downloader_settings();
+                std::wstring dir = wp.substr(0, s1);
+                std::wstring parent_dir;
+                size_t s2 = dir.find_last_of(L'\\');
+                if (s2 != std::wstring::npos && s2 > 2) {
+                    parent_dir = dir.substr(0, s2);
+                }
+
+                std::vector<std::wstring> candidates;
+                if (art_type == ArtType::FrontCover) {
+                    std::wstring cfg_fn = utf8_to_wide(ds.album_filename.empty() ? "folder.jpg" : ds.album_filename);
+                    candidates.push_back(dir + L"\\" + cfg_fn);
+                    candidates.push_back(dir + L"\\folder.jpg");
+                    candidates.push_back(dir + L"\\cover.jpg");
+                    candidates.push_back(dir + L"\\front.jpg");
+                    candidates.push_back(dir + L"\\folder.png");
+                    candidates.push_back(dir + L"\\cover.png");
+                    if (!parent_dir.empty()) {
+                        candidates.push_back(parent_dir + L"\\" + cfg_fn);
+                        candidates.push_back(parent_dir + L"\\folder.jpg");
+                        candidates.push_back(parent_dir + L"\\cover.jpg");
+                    }
+                } else {
+                    std::wstring cfg_fn = utf8_to_wide(ds.artist_filename.empty() ? "artist.jpg" : ds.artist_filename);
+                    candidates.push_back(dir + L"\\" + cfg_fn);
+                    candidates.push_back(dir + L"\\artist.jpg");
+                    candidates.push_back(dir + L"\\artist.png");
+                    if (!parent_dir.empty()) {
+                        candidates.push_back(parent_dir + L"\\" + cfg_fn);
+                        candidates.push_back(parent_dir + L"\\artist.jpg");
+                        candidates.push_back(parent_dir + L"\\artist.png");
+                    }
+                }
+
+                auto to_long = [](const std::wstring& p) -> std::wstring {
+                    if (p.size() < 240 || p.rfind(L"\\\\?\\", 0) == 0) return p;
+                    if (p.rfind(L"\\\\", 0) == 0) return L"\\\\?\\UNC\\" + p.substr(2);
+                    return L"\\\\?\\" + p;
+                };
+
+                for (const auto& cp : candidates) {
+                    std::wstring lp = to_long(cp);
+                    HANDLE h = CreateFileW(lp.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                    if (h != INVALID_HANDLE_VALUE) {
+                        LARGE_INTEGER fsz = {};
+                        std::vector<uint8_t> buf;
+                        if (GetFileSizeEx(h, &fsz) && fsz.QuadPart > 0 && fsz.QuadPart < 20 * 1024 * 1024) {
+                            buf.resize(static_cast<size_t>(fsz.QuadPart));
+                            DWORD got = 0;
+                            if (!ReadFile(h, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr) || got != buf.size()) {
+                                buf.clear();
+                            }
+                        }
+                        CloseHandle(h);
+                        if (!buf.empty()) {
+                            if (auto res = try_decode_bytes(buf.data(), buf.size())) {
+                                return res;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    auto result = std::make_shared<DecodedImage>();
-    result->width = dst_w;
-    result->height = dst_h;
-    result->pixels.resize(static_cast<size_t>(dst_w) * dst_h * 4);
-    const UINT stride = dst_w * 4;
-    if (FAILED(converter->CopyPixels(nullptr, stride, static_cast<UINT>(result->pixels.size()), result->pixels.data()))) {
-        return empty_img();
+    return empty_img();
+}
+
+void ArtCache::inject_downloaded_image(
+    const std::string& art_key,
+    ArtType art_type,
+    const std::vector<uint8_t>& raw_bytes,
+    HWND notify_hwnd)
+{
+    if (art_key.empty() || raw_bytes.empty()) return;
+
+    HRESULT hr_co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    ComPtr<IWICImagingFactory> wic;
+    CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(wic.GetAddressOf()));
+
+    auto decode_at = [&](uint32_t max_px) -> std::shared_ptr<const DecodedImage> {
+        if (!wic) return nullptr;
+        ComPtr<IWICStream> stream;
+        if (FAILED(wic->CreateStream(stream.GetAddressOf()))) return nullptr;
+        if (FAILED(stream->InitializeFromMemory(
+                static_cast<WICInProcPointer>(const_cast<uint8_t*>(raw_bytes.data())),
+                static_cast<DWORD>(raw_bytes.size())))) return nullptr;
+
+        ComPtr<IWICBitmapDecoder> decoder;
+        if (FAILED(wic->CreateDecoderFromStream(
+                stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, decoder.GetAddressOf()))) return nullptr;
+
+        ComPtr<IWICBitmapFrameDecode> frame;
+        if (FAILED(decoder->GetFrame(0, frame.GetAddressOf()))) return nullptr;
+
+        UINT src_w = 0, src_h = 0;
+        if (FAILED(frame->GetSize(&src_w, &src_h)) || src_w == 0 || src_h == 0) return nullptr;
+
+        UINT dst_w = src_w, dst_h = src_h;
+        if (src_w > max_px || src_h > max_px) {
+            double scale = std::min(static_cast<double>(max_px) / src_w, static_cast<double>(max_px) / src_h);
+            dst_w = std::max<UINT>(1, static_cast<UINT>(std::round(src_w * scale)));
+            dst_h = std::max<UINT>(1, static_cast<UINT>(std::round(src_h * scale)));
+        }
+
+        ComPtr<IWICBitmapSource> source = frame;
+        if (dst_w != src_w || dst_h != src_h) {
+            ComPtr<IWICBitmapScaler> scaler;
+            if (SUCCEEDED(wic->CreateBitmapScaler(scaler.GetAddressOf())) &&
+                SUCCEEDED(scaler->Initialize(frame.Get(), dst_w, dst_h, WICBitmapInterpolationModeFant))) {
+                source = scaler;
+            } else {
+                dst_w = src_w;
+                dst_h = src_h;
+            }
+        }
+
+        ComPtr<IWICFormatConverter> converter;
+        if (FAILED(wic->CreateFormatConverter(converter.GetAddressOf()))) return nullptr;
+        if (FAILED(converter->Initialize(
+                source.Get(), GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) return nullptr;
+
+        auto res = std::make_shared<DecodedImage>();
+        res->width = dst_w;
+        res->height = dst_h;
+        res->pixels.resize(static_cast<size_t>(dst_w) * dst_h * 4);
+        if (FAILED(converter->CopyPixels(nullptr, dst_w * 4, static_cast<UINT>(res->pixels.size()), res->pixels.data()))) {
+            return nullptr;
+        }
+        return res;
+    };
+
+    // Decode a crisp 256px copy and replace any cached no_art entries for all buckets of this key
+    auto decoded = decode_at(256);
+    if (decoded) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (uint32_t b : { 96u, 160u, 256u, 384u }) {
+            CacheKey key{ art_key, art_type, b };
+            auto it = m_map.find(key);
+            if (it != m_map.end()) {
+                m_lru.erase(it->second);
+                m_map.erase(it);
+            }
+            m_lru.emplace_front(key, decoded);
+            m_map[key] = m_lru.begin();
+        }
+        while (m_lru.size() > kMaxCacheEntries) {
+            m_map.erase(m_lru.back().first);
+            m_lru.pop_back();
+        }
     }
-    return result;
+
+    wic.Reset();
+    if (SUCCEEDED(hr_co)) CoUninitialize();
+
+    if (notify_hwnd && IsWindow(notify_hwnd)) {
+        PostMessageW(notify_hwnd, WM_APP_ART_READY, 0, 0);
+    }
 }
 
 } // namespace colorfacet

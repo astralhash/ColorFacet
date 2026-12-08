@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "art_cache.h"
+#include "art_downloader.h"
 
 DECLARE_COMPONENT_VERSION(
     "ColorFacet",
@@ -41,9 +42,11 @@ public:
         INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_STANDARD_CLASSES | ICC_BAR_CLASSES };
         InitCommonControlsEx(&icc);
         ArtCache::get().start();
+        ArtDownloader::get().start();
     }
 
     void on_quit() override {
+        ArtDownloader::get().stop();
         ArtCache::get().stop();
         g_dwrite_factory.Reset();
         g_d2d_factory.Reset();

@@ -50,6 +50,10 @@ add_library(foo_colorfacet SHARED
     src/main.cpp
     src/facet_model.cpp
     src/art_cache.cpp
+    src/art_downloader.cpp
+    src/downloader_config.cpp
+    src/downloader_window.cpp
+    src/preferences_page.cpp
     src/pane_view.cpp
     src/colorfacet_elem.cpp
 )

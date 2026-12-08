@@ -3,6 +3,7 @@
 #include "facet_config.h"
 #include "facet_model.h"
 #include "pane_view.h"
+#include "art_downloader.h"
 
 namespace colorfacet {
 
@@ -65,8 +66,13 @@ private:
 
     static constexpr UINT_PTR kTimerSearch = 1;
     static constexpr UINT_PTR kTimerLibraryRefresh = 2;
+    static constexpr UINT_PTR kTimerHideDlBar = 3;
     static constexpr int kIdSearchEdit = 1001;
     static constexpr int kIdClearBtn = 1002;
+    static constexpr int kIdDlStopBtn = 1003;
+    static constexpr int kIdDlDetailsBtn = 1004;
+
+    void on_download_progress();
 
     ui_element_instance_callback_ptr m_callback;
     ElementConfig m_config;
@@ -75,9 +81,14 @@ private:
     HWND m_hwnd = nullptr;
     HWND m_search_edit = nullptr;
     HWND m_clear_btn = nullptr;
+    HWND m_dl_stop_btn = nullptr;
+    HWND m_dl_details_btn = nullptr;
     HBRUSH m_bg_brush = nullptr;
     HBRUSH m_edit_bg_brush = nullptr;
     float m_dpi = 96.0f;
+
+    bool m_show_dl_bar = false;
+    DownloadProgress m_dl_progress;
 
     std::vector<std::unique_ptr<PaneView>> m_panes;
     std::vector<RECT> m_splitter_rects;

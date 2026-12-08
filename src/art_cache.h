@@ -32,6 +32,16 @@ public:
         uint32_t target_px,
         HWND notify_hwnd);
 
+    // Inject freshly downloaded image bytes into cache and notify UI to repaint.
+    void inject_downloaded_image(
+        const std::string& art_key,
+        ArtType art_type,
+        const std::vector<uint8_t>& raw_bytes,
+        HWND notify_hwnd);
+
+    // Remove any cached no_art entries whose track path starts with folder_prefix (UTF-8, case-insensitive).
+    void invalidate_no_art_for_prefix(const std::string& path_prefix, ArtType art_type);
+
     void clear();
 
 private:
