@@ -23,6 +23,8 @@ struct PaneCallbacks {
     std::function<void(size_t pane_idx, POINT screen_pt)> on_header_context_menu;
     std::function<void(size_t pane_idx)> on_config_changed;
     std::function<void(size_t pane_idx)> on_focus;
+    std::function<void()> on_focus_search;
+    std::function<void()> on_clear_search;
 };
 
 class PaneView {

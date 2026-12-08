@@ -12,7 +12,7 @@ static constexpr GUID guid_colorfacet_elem = {
     0x8e4c7a21, 0x5b93, 0x4f62, { 0x9a, 0x14, 0x3d, 0x8e, 0x6c, 0x2f, 0x51, 0xb0 }
 };
 
-class ColorFacetElement : public ui_element_instance, private library_callback_v2_dynamic_impl_base {
+class ColorFacetElement : public ui_element_instance, private library_callback_v2_dynamic_impl_base, private message_filter_impl_base {
 public:
     ColorFacetElement(ui_element_config::ptr cfg, ui_element_instance_callback_ptr callback);
     ~ColorFacetElement();
@@ -36,9 +36,16 @@ private:
     void on_items_modified_v2(metadb_handle_list_cref items, metadb_io_callback_v2_data& data) override;
     void on_library_initialized() override;
 
+    // message_filter_impl_base
+    bool pretranslate_message(MSG* p_msg) override;
+
     static ATOM register_window_class();
     static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+    static LRESULT CALLBACK search_edit_subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR uIdSubclass, DWORD_PTR dwRefData);
     LRESULT handle_message(UINT msg, WPARAM wp, LPARAM lp);
+
+    void focus_search_bar();
+    void clear_search_filter(bool refocus_pane);
 
     void rebuild_panes();
     void layout_children();

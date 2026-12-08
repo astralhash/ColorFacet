@@ -276,7 +276,7 @@ LRESULT PaneView::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             LRESULT code = DLGC_WANTARROWS | DLGC_WANTCHARS;
             if (lp) {
                 const auto* m = reinterpret_cast<const MSG*>(lp);
-                if (m->message == WM_KEYDOWN && m->wParam == VK_RETURN) {
+                if (m->message == WM_KEYDOWN && (m->wParam == VK_RETURN || m->wParam == VK_ESCAPE)) {
                     code |= DLGC_WANTALLKEYS;
                 }
             }
@@ -2070,6 +2070,11 @@ void PaneView::on_key_down(WPARAM vk) {
     bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
 
+    if (ctrl && vk == 'F') {
+        if (m_callbacks.on_focus_search) m_callbacks.on_focus_search();
+        return;
+    }
+
     if (ctrl && vk == 'A') {
         std::fill(m_selected.begin(), m_selected.end(), true);
         invalidate();
@@ -2116,6 +2121,10 @@ void PaneView::on_key_down(WPARAM vk) {
             if (parent_sec >= 0) {
                 find_section_in_stack_rows(parent_sec, m_focus_row, m_focus_col);
             }
+            return;
+        }
+        if (m_callbacks.on_clear_search) {
+            m_callbacks.on_clear_search();
             return;
         }
     }
