@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "pane_view.h"
+#include <ole2.h>
 #include <shlwapi.h>
 
 namespace colorfacet {
@@ -11,6 +12,47 @@ constexpr float kHeaderHeight = 24.0f;
 constexpr float kSectionHeaderHeight = 28.0f;
 constexpr float kUnfoldHeaderHeight = 30.0f;
 constexpr float kTrayInsetX = 5.0f;
+
+class SimpleDropSource final : public IDropSource {
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IDropSource) {
+            *ppv = static_cast<IDropSource*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(++m_ref);
+    }
+
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = static_cast<ULONG>(--m_ref);
+        if (r == 0) delete this;
+        return r;
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL fEscapePressed, DWORD grfKeyState) override {
+        if (fEscapePressed || (grfKeyState & MK_RBUTTON) != 0) {
+            return DRAGDROP_S_CANCEL;
+        }
+        if ((grfKeyState & MK_LBUTTON) == 0) {
+            return DRAGDROP_S_DROP;
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD /*dwEffect*/) override {
+        return DRAGDROP_S_USEDEFAULTCURSORS;
+    }
+
+private:
+    std::atomic<long> m_ref{1};
+};
 
 std::wstring to_lower_wide(const std::wstring& s) {
     std::wstring out = s;
@@ -28,6 +70,7 @@ PaneView::PaneView(size_t pane_index, PaneConfig* config, PaneCallbacks callback
     : m_pane_index(pane_index), m_config(config), m_callbacks(std::move(callbacks)) {}
 
 PaneView::~PaneView() {
+    *m_alive = false;
     destroy();
 }
 
@@ -83,6 +126,7 @@ void PaneView::set_theme(const ThemeColors& theme) {
 }
 
 void PaneView::set_groups(std::vector<FacetGroup>&& groups, bool preserve_selection) {
+    cancel_pending_drag(false);
     std::unordered_set<std::wstring> prev_selected_names;
     bool prev_all_selected = false;
     if (preserve_selection) {
@@ -139,6 +183,7 @@ bool PaneView::has_explicit_selection() const {
 }
 
 void PaneView::clear_selection() {
+    cancel_pending_drag(false);
     std::fill(m_selected.begin(), m_selected.end(), false);
     m_anchor_idx = -1;
     m_focus_idx = -1;
@@ -246,6 +291,13 @@ LRESULT PaneView::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_LBUTTONDOWN:
             on_lbutton_down(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), wp);
             return 0;
+        case WM_LBUTTONUP:
+            on_lbutton_up(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            return 0;
+        case WM_CAPTURECHANGED:
+        case WM_CANCELMODE:
+            cancel_pending_drag(true);
+            return 0;
         case WM_LBUTTONDBLCLK:
             on_lbutton_dblclk(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
             return 0;
@@ -310,6 +362,7 @@ LRESULT PaneView::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             }
             break;
         case WM_DESTROY:
+            cancel_pending_drag(false);
             KillTimer(m_hwnd, kTimerArtRepaint);
             m_art_repaint_scheduled = false;
             discard_device_resources();
@@ -1810,6 +1863,7 @@ void PaneView::draw_placeholder_art(const D2D1_RECT_F& box, bool is_all_row) {
 
 void PaneView::on_lbutton_down(int x, int y, WPARAM keys) {
     SetFocus(m_hwnd);
+    cancel_pending_drag(false);
     float xd = x / dpi_scale();
     float yd = y / dpi_scale();
 
@@ -1825,7 +1879,7 @@ void PaneView::on_lbutton_down(int x, int y, WPARAM keys) {
     if (hr.kind == HitKind::None) {
         if (has_explicit_selection()) {
             clear_selection();
-            if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
+            if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index, false);
         }
         return;
     }
@@ -1852,24 +1906,55 @@ void PaneView::on_lbutton_down(int x, int y, WPARAM keys) {
     bool ctrl = (keys & MK_CONTROL) != 0;
     bool shift = (keys & MK_SHIFT) != 0;
 
-    if (hr.kind == HitKind::SectionHeader) {
-        select_section(hr.section_idx, ctrl, shift);
-        invalidate();
-        if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
-        return;
-    }
+    if (hr.kind == HitKind::SectionHeader || hr.kind == HitKind::StackTile) {
+        if (hr.section_idx < 0 || hr.section_idx >= static_cast<int>(m_sections.size())) return;
+        if (!ctrl && !shift && is_section_all_selected(hr.section_idx)) {
+            if (hr.kind == HitKind::StackTile) {
+                m_focus_row = hr.row_idx;
+                m_focus_col = hr.col_idx;
+            }
+            m_drag_pending = true;
+            m_drag_deferred_single = true;
+            m_drag_deferred_notify = true;
+            m_drag_hit = hr;
+            m_drag_start_pt = { x, y };
+            SetCapture(m_hwnd);
+            return;
+        }
 
-    if (hr.kind == HitKind::StackTile) {
         select_section(hr.section_idx, ctrl, shift);
-        m_focus_row = hr.row_idx;
-        m_focus_col = hr.col_idx;
+        if (hr.kind == HitKind::StackTile) {
+            m_focus_row = hr.row_idx;
+            m_focus_col = hr.col_idx;
+        }
         invalidate();
-        if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
+        if (is_section_any_selected(hr.section_idx)) {
+            m_drag_pending = true;
+            m_drag_deferred_single = false;
+            m_drag_deferred_notify = true;
+            m_drag_hit = hr;
+            m_drag_start_pt = { x, y };
+            SetCapture(m_hwnd);
+        } else {
+            if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index, false);
+        }
         return;
     }
 
     int idx = hr.group_idx;
     if (idx < 0 || idx >= static_cast<int>(m_groups.size())) return;
+
+    if (!ctrl && !shift && m_selected[idx]) {
+        m_focus_row = hr.row_idx;
+        m_focus_col = hr.col_idx;
+        m_drag_pending = true;
+        m_drag_deferred_single = true;
+        m_drag_deferred_notify = true;
+        m_drag_hit = hr;
+        m_drag_start_pt = { x, y };
+        SetCapture(m_hwnd);
+        return;
+    }
 
     if (shift && m_anchor_idx >= 0 && m_anchor_idx < static_cast<int>(m_selected.size())) {
         if (!ctrl) std::fill(m_selected.begin(), m_selected.end(), false);
@@ -1892,10 +1977,114 @@ void PaneView::on_lbutton_down(int x, int y, WPARAM keys) {
 
     ensure_visible(idx);
     invalidate();
-    if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
+    if (m_selected[idx]) {
+        m_drag_pending = true;
+        m_drag_deferred_single = false;
+        m_drag_deferred_notify = true;
+        m_drag_hit = hr;
+        m_drag_start_pt = { x, y };
+        SetCapture(m_hwnd);
+    } else {
+        if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index, false);
+    }
+}
+
+void PaneView::on_lbutton_up(int /*x*/, int /*y*/) {
+    if (!m_drag_pending) return;
+
+    bool deferred_single = m_drag_deferred_single;
+    bool deferred_notify = m_drag_deferred_notify;
+    HitResult hr = m_drag_hit;
+    m_drag_pending = false;
+    m_drag_deferred_single = false;
+    m_drag_deferred_notify = false;
+    if (m_hwnd && GetCapture() == m_hwnd) {
+        ReleaseCapture();
+    }
+
+    if (deferred_single) {
+        if (hr.kind == HitKind::SectionHeader || hr.kind == HitKind::StackTile) {
+            if (hr.section_idx >= 0 && hr.section_idx < static_cast<int>(m_sections.size())) {
+                select_section(hr.section_idx, false, false);
+                invalidate();
+            }
+        } else if (hr.kind == HitKind::Item) {
+            if (hr.group_idx >= 0 && hr.group_idx < static_cast<int>(m_groups.size())) {
+                std::fill(m_selected.begin(), m_selected.end(), false);
+                m_selected[hr.group_idx] = true;
+                m_anchor_idx = m_focus_idx = hr.group_idx;
+                ensure_visible(hr.group_idx);
+                invalidate();
+            }
+        }
+    }
+
+    if (deferred_notify && m_callbacks.on_selection_changed) {
+        m_callbacks.on_selection_changed(m_pane_index, false);
+    }
+}
+
+void PaneView::cancel_pending_drag(bool sync_deferred_notify) {
+    if (!m_drag_pending) return;
+
+    bool notify = sync_deferred_notify && m_drag_deferred_notify && !m_drag_deferred_single;
+    m_drag_pending = false;
+    m_drag_deferred_single = false;
+    m_drag_deferred_notify = false;
+    if (m_hwnd && GetCapture() == m_hwnd) {
+        ReleaseCapture();
+    }
+    if (notify && m_callbacks.on_selection_changed) {
+        m_callbacks.on_selection_changed(m_pane_index, true);
+    }
+}
+
+void PaneView::begin_ole_drag() {
+    bool deferred_notify = m_drag_deferred_notify;
+    bool deferred_single = m_drag_deferred_single;
+    m_drag_pending = false;
+    m_drag_deferred_single = false;
+    m_drag_deferred_notify = false;
+    if (m_hwnd && GetCapture() == m_hwnd) {
+        ReleaseCapture();
+    }
+    if (m_dragging) return;
+
+    metadb_handle_list tracks;
+    get_selected_tracks(tracks);
+    if (tracks.get_count() == 0) return;
+
+    pfc::com_ptr_t<IDataObject> data_obj;
+    try {
+        data_obj = ole_interaction::get()->create_dataobject(tracks);
+    } catch (...) {
+        return;
+    }
+    if (data_obj.is_empty()) return;
+
+    if (m_hover_idx != -1 || m_hover_hit.kind != HitKind::None) {
+        m_hover_idx = -1;
+        m_hover_hit = {};
+        invalidate();
+    }
+
+    ComPtr<IDropSource> drop_source;
+    drop_source.Attach(new SimpleDropSource());
+
+    auto alive = m_alive;
+    m_dragging = true;
+    DWORD effect = DROPEFFECT_NONE;
+    ::DoDragDrop(data_obj.get_ptr(), drop_source.Get(), DROPEFFECT_COPY, &effect);
+    if (!*alive) return;
+    m_dragging = false;
+
+    if (deferred_notify && !deferred_single && m_callbacks.on_selection_changed) {
+        m_callbacks.on_selection_changed(m_pane_index, true);
+    }
 }
 
 void PaneView::on_lbutton_dblclk(int x, int y) {
+    cancel_pending_drag(false);
     float xd = x / dpi_scale();
     float yd = y / dpi_scale();
     if (hit_test_header(yd)) return;
@@ -1912,7 +2101,7 @@ void PaneView::on_lbutton_dblclk(int x, int y) {
         if (!is_section_all_selected(hr.section_idx)) {
             select_section(hr.section_idx, false, false);
             invalidate();
-            if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
+            if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index, false);
         }
         if (m_callbacks.on_double_click) m_callbacks.on_double_click(m_pane_index);
         return;
@@ -1924,7 +2113,7 @@ void PaneView::on_lbutton_dblclk(int x, int y) {
             m_selected[idx] = true;
             m_anchor_idx = m_focus_idx = idx;
             invalidate();
-            if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
+            if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index, false);
         }
         if (m_callbacks.on_double_click) m_callbacks.on_double_click(m_pane_index);
     }
@@ -1939,7 +2128,7 @@ void PaneView::on_mbutton_down(int x, int y) {
         if (!is_section_all_selected(hr.section_idx)) {
             select_section(hr.section_idx, false, false);
             invalidate();
-            if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
+            if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index, false);
         }
         if (m_callbacks.on_middle_click) m_callbacks.on_middle_click(m_pane_index);
         return;
@@ -1951,7 +2140,7 @@ void PaneView::on_mbutton_down(int x, int y) {
             m_selected[idx] = true;
             m_anchor_idx = m_focus_idx = idx;
             invalidate();
-            if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
+            if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index, false);
         }
         if (m_callbacks.on_middle_click) m_callbacks.on_middle_click(m_pane_index);
     }
@@ -1976,7 +2165,7 @@ void PaneView::on_rbutton_up(int x, int y) {
         if (!is_section_all_selected(hr.section_idx)) {
             select_section(hr.section_idx, false, false);
             invalidate();
-            if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
+            if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index, false);
         }
         if (m_callbacks.on_item_context_menu) {
             m_callbacks.on_item_context_menu(m_pane_index, pt);
@@ -1991,7 +2180,7 @@ void PaneView::on_rbutton_up(int x, int y) {
             m_selected[idx] = true;
             m_anchor_idx = m_focus_idx = idx;
             invalidate();
-            if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
+            if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index, false);
         }
         if (m_callbacks.on_item_context_menu) {
             m_callbacks.on_item_context_menu(m_pane_index, pt);
@@ -2004,6 +2193,18 @@ void PaneView::on_rbutton_up(int x, int y) {
 }
 
 void PaneView::on_mouse_move(int x, int y) {
+    if (m_drag_pending) {
+        if ((GetKeyState(VK_LBUTTON) & 0x8000) == 0) {
+            cancel_pending_drag(true);
+            return;
+        }
+        int cx = std::max(4, GetSystemMetricsForDpi(SM_CXDRAG, static_cast<UINT>(m_dpi)));
+        int cy = std::max(4, GetSystemMetricsForDpi(SM_CYDRAG, static_cast<UINT>(m_dpi)));
+        if (std::abs(x - m_drag_start_pt.x) >= cx || std::abs(y - m_drag_start_pt.y) >= cy) {
+            begin_ole_drag();
+            return;
+        }
+    }
     if (!m_tracking_mouse) {
         TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, m_hwnd, 0 };
         TrackMouseEvent(&tme);
@@ -2078,7 +2279,7 @@ void PaneView::on_key_down(WPARAM vk) {
     if (ctrl && vk == 'A') {
         std::fill(m_selected.begin(), m_selected.end(), true);
         invalidate();
-        if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
+        if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index, false);
         return;
     }
 
@@ -2282,7 +2483,7 @@ void PaneView::on_key_down(WPARAM vk) {
         scroll_to(target_row.y_bottom - lm.content_h);
     }
     invalidate();
-    if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
+    if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index, false);
 }
 
 void PaneView::on_char(wchar_t ch) {
@@ -2314,7 +2515,7 @@ void PaneView::on_char(wchar_t ch) {
                 m_focus_col = -1;
                 ensure_visible(i);
                 invalidate();
-                if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
+                if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index, false);
                 break;
             }
         }

@@ -16,7 +16,7 @@ struct ThemeColors {
 };
 
 struct PaneCallbacks {
-    std::function<void(size_t pane_idx)> on_selection_changed;
+    std::function<void(size_t pane_idx, bool suppress_playlist_send)> on_selection_changed;
     std::function<void(size_t pane_idx)> on_double_click;
     std::function<void(size_t pane_idx)> on_middle_click;
     std::function<void(size_t pane_idx, POINT screen_pt)> on_item_context_menu;
@@ -165,6 +165,7 @@ private:
     ID2D1Bitmap* get_or_upload_bitmap(const std::shared_ptr<const DecodedImage>& img);
 
     void on_lbutton_down(int x, int y, WPARAM keys);
+    void on_lbutton_up(int x, int y);
     void on_lbutton_dblclk(int x, int y);
     void on_mbutton_down(int x, int y);
     void on_rbutton_up(int x, int y);
@@ -173,6 +174,8 @@ private:
     void on_vscroll(WPARAM wp);
     void on_key_down(WPARAM vk);
     void on_char(wchar_t ch);
+    void cancel_pending_drag(bool sync_deferred_notify);
+    void begin_ole_drag();
 
     float dpi_scale() const { return m_dpi / 96.0f; }
 
@@ -200,6 +203,15 @@ private:
     HitResult m_hover_hit;
     bool m_tracking_mouse = false;
     float m_scroll_y = 0.0f;
+
+    // OLE drag-and-drop state
+    bool m_drag_pending = false;
+    bool m_drag_deferred_single = false;
+    bool m_drag_deferred_notify = false;
+    bool m_dragging = false;
+    POINT m_drag_start_pt = { 0, 0 };
+    HitResult m_drag_hit;
+    std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
 
     static constexpr UINT_PTR kTimerArtRepaint = 10;
     bool m_art_repaint_scheduled = false;

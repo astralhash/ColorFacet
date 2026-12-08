@@ -654,7 +654,7 @@ void ColorFacetElement::rebuild_panes() {
 
     for (size_t i = 0; i < m_config.panes.size(); ++i) {
         PaneCallbacks cbs;
-        cbs.on_selection_changed   = [this](size_t idx) { on_pane_selection_changed(idx); };
+        cbs.on_selection_changed   = [this](size_t idx, bool suppress_playlist_send) { on_pane_selection_changed(idx, suppress_playlist_send); };
         cbs.on_double_click        = [this](size_t idx) { on_pane_double_click(idx); };
         cbs.on_middle_click        = [this](size_t idx) { on_pane_middle_click(idx); };
         cbs.on_item_context_menu   = [this](size_t idx, POINT pt) { on_pane_item_context_menu(idx, pt); };
@@ -848,7 +848,7 @@ void ColorFacetElement::on_download_progress() {
     }
 }
 
-void ColorFacetElement::on_pane_selection_changed(size_t pane_idx) {
+void ColorFacetElement::on_pane_selection_changed(size_t pane_idx, bool suppress_playlist_send) {
     m_active_pane = pane_idx;
     if (pane_idx + 1 < m_panes.size()) {
         cascade_from_pane(pane_idx + 1, false);
@@ -868,14 +868,16 @@ void ColorFacetElement::on_pane_selection_changed(size_t pane_idx) {
     m_status_text = buf;
     InvalidateRect(m_hwnd, nullptr, FALSE);
 
-    update_ui_selection(selected);
+    if (!suppress_playlist_send) {
+        update_ui_selection(selected);
 
-    GeneralSettings gs = get_general_settings();
-    if (gs.send_selection_to_playlist && m_config.selection_action == SelectionAction::SendToLibraryPlaylist) {
-        HWND prev_focus = GetFocus();
-        send_tracks_to_playlist(selected, m_config.target_playlist_name.c_str(), true, false);
-        if (prev_focus && IsWindow(prev_focus) && GetFocus() != prev_focus) {
-            SetFocus(prev_focus);
+        GeneralSettings gs = get_general_settings();
+        if (gs.send_selection_to_playlist && m_config.selection_action == SelectionAction::SendToLibraryPlaylist) {
+            HWND prev_focus = GetFocus();
+            send_tracks_to_playlist(selected, m_config.target_playlist_name.c_str(), true, false);
+            if (prev_focus && IsWindow(prev_focus) && GetFocus() != prev_focus) {
+                SetFocus(prev_focus);
+            }
         }
     }
 }

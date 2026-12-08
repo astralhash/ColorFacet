@@ -55,7 +55,7 @@ private:
     void cascade_from_pane(size_t start_pane, bool preserve_selection);
     void schedule_library_refresh();
 
-    void on_pane_selection_changed(size_t pane_idx);
+    void on_pane_selection_changed(size_t pane_idx, bool suppress_playlist_send = false);
     void on_pane_double_click(size_t pane_idx);
     void on_pane_middle_click(size_t pane_idx);
     void on_pane_item_context_menu(size_t pane_idx, POINT screen_pt);
