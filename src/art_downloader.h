@@ -34,6 +34,27 @@ struct DownloadLogEntry {
     std::string detail;
 };
 
+struct ReviewCandidate {
+    std::string source_name;
+    std::string matched_artist;
+    std::string matched_album;
+    int certainty = 0;
+    std::vector<uint8_t> image_bytes;
+};
+
+struct PendingMatchReview {
+    std::string label;
+    std::string art_key;
+    std::string artist;
+    metadb_handle_ptr track;
+    ArtType art_type = ArtType::FrontCover;
+    HWND notify_hwnd = nullptr;
+    std::vector<ReviewCandidate> candidates;
+};
+
+// Opens or refreshes the manual match picker window (must be called on main thread).
+void notify_match_picker_available();
+
 class ArtDownloader {
 public:
     static ArtDownloader& get();
@@ -64,6 +85,12 @@ public:
     // Register HWNDs to receive WM_APP_DOWNLOAD_PROGRESS on updates.
     void register_listener(HWND hwnd);
     void unregister_listener(HWND hwnd);
+
+    // Manual review queue (when prompt_below_threshold is enabled).
+    bool pop_pending_review(PendingMatchReview& out);
+    size_t pending_review_count();
+    void clear_pending_reviews();
+    void apply_manual_selection(const PendingMatchReview& review, size_t candidate_idx);
 
 private:
     ArtDownloader() = default;
@@ -123,6 +150,7 @@ private:
     DownloadProgress m_progress;
     std::vector<DownloadLogEntry> m_logs;
     std::vector<HWND> m_listeners;
+    std::deque<PendingMatchReview> m_pending_reviews;
 };
 
 } // namespace colorfacet

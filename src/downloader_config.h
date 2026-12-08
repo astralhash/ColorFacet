@@ -43,6 +43,7 @@ struct DownloaderSettings {
     bool auto_download_artist = false;
     bool auto_save_to_folder = true;
     int min_certainty_percent = 80; // 50..100
+    bool prompt_below_threshold = false;
 
     bool src_itunes = true;
     bool src_musicbrainz = true;

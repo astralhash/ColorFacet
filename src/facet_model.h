@@ -8,6 +8,7 @@ struct FacetGroup {
     std::wstring name;
     std::wstring subtitle;
     std::wstring stats_text;
+    std::wstring sort_path;
     std::string art_key;
     metadb_handle_list tracks;
     double total_duration = 0.0;

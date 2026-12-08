@@ -68,6 +68,7 @@ private:
         int cols = 1;
         float cell_w = 100.0f;
         float cell_h = 24.0f;
+        float thumb = 128.0f;
         float pad_x = 0.0f;
         int rows = 0;
         float total_h = 0.0f;
@@ -83,9 +84,9 @@ private:
     void on_paint();
     void draw_header(const LayoutMetrics& lm);
     void draw_text_item(int idx, const D2D1_RECT_F& rc, bool selected, bool hovered);
-    void draw_art_bottom_item(int idx, const D2D1_RECT_F& rc, bool selected, bool hovered);
-    void draw_art_right_item(int idx, const D2D1_RECT_F& rc, bool selected, bool hovered);
-    void draw_art_nolabel_item(int idx, const D2D1_RECT_F& rc, bool selected, bool hovered);
+    void draw_art_bottom_item(int idx, const D2D1_RECT_F& rc, float thumb, bool selected, bool hovered);
+    void draw_art_right_item(int idx, const D2D1_RECT_F& rc, float thumb, bool selected, bool hovered);
+    void draw_art_nolabel_item(int idx, const D2D1_RECT_F& rc, float thumb, bool selected, bool hovered);
     void draw_thumbnail(int idx, const D2D1_RECT_F& box);
     void draw_placeholder_art(const D2D1_RECT_F& box, bool is_all_row);
     ID2D1Bitmap* get_or_upload_bitmap(const std::shared_ptr<const DecodedImage>& img);

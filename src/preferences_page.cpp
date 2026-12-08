@@ -541,6 +541,7 @@ enum PrefCtrlId : int {
     kIdArtistFilename,
     kIdArtistParent,
     kIdOverwrite,
+    kIdPromptBelow,
     kIdOpenDownloaderWnd,
 };
 
@@ -562,6 +563,7 @@ bool settings_equal(const DownloaderSettings& a, const DownloaderSettings& b) {
            a.auto_download_artist == b.auto_download_artist &&
            a.auto_save_to_folder == b.auto_save_to_folder &&
            a.min_certainty_percent == b.min_certainty_percent &&
+           a.prompt_below_threshold == b.prompt_below_threshold &&
            a.src_itunes == b.src_itunes &&
            a.src_musicbrainz == b.src_musicbrainz &&
            a.src_deezer_album == b.src_deezer_album &&
@@ -746,7 +748,10 @@ private:
         SendMessageW(m_slider_cert, TBM_SETRANGE, TRUE, MAKELPARAM(50, 100));
         SendMessageW(m_slider_cert, TBM_SETTICFREQ, 5, 0);
         SendMessageW(m_slider_cert, TBM_SETPAGESIZE, 0, 5);
-        y += 34;
+        y += 28;
+        m_chk_prompt_below = make(L"BUTTON", L"When certainty is below threshold, show potential matches for manual selection",
+            BS_AUTOCHECKBOX | WS_TABSTOP, 0, x + 8, y, w, 20, kIdPromptBelow);
+        y += 28;
 
         make(L"STATIC", L"Artwork Sources", 0, 0, x, y, w, 20, 0, true);
         y += 24;
@@ -797,6 +802,7 @@ private:
         set_chk(m_chk_auto_save, s.auto_save_to_folder);
         SendMessageW(m_slider_cert, TBM_SETPOS, TRUE, s.min_certainty_percent);
         SetWindowTextW(m_lbl_cert, format_certainty_label(s.min_certainty_percent).c_str());
+        set_chk(m_chk_prompt_below, s.prompt_below_threshold);
 
         set_chk(m_chk_itunes, s.src_itunes);
         set_chk(m_chk_dz_album, s.src_deezer_album);
@@ -826,6 +832,7 @@ private:
         s.auto_save_to_folder = get_chk(m_chk_auto_save);
         s.min_certainty_percent = std::clamp<int>(
             static_cast<int>(SendMessageW(m_slider_cert, TBM_GETPOS, 0, 0)), 50, 100);
+        s.prompt_below_threshold = get_chk(m_chk_prompt_below);
 
         s.src_itunes = get_chk(m_chk_itunes);
         s.src_deezer_album = get_chk(m_chk_dz_album);
@@ -878,6 +885,7 @@ private:
     HWND m_edit_artist_fn = nullptr;
     HWND m_chk_artist_parent = nullptr;
     HWND m_chk_overwrite = nullptr;
+    HWND m_chk_prompt_below = nullptr;
 };
 
 class ColorFacetDownloaderPrefsPage : public preferences_page_v3 {

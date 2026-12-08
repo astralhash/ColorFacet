@@ -141,6 +141,11 @@ std::vector<FacetGroup> build_pane_groups(
             FacetGroup g;
             g.name = utf8_to_wide(display_utf8);
             g.art_key = handle->get_path();
+            {
+                const char* rp = handle->get_path();
+                if (rp && strncmp(rp, "file://", 7) == 0) rp += 7;
+                g.sort_path = rp ? utf8_to_wide(rp) : std::wstring();
+            }
             g.year = year;
             if (tf_sub.is_valid()) {
                 sub_formatted.reset();
@@ -226,6 +231,9 @@ std::vector<FacetGroup> build_pane_groups(
             case SortBy::Year:
                 if (a.year != b.year)
                     cmp = (a.year < b.year) ? -1 : 1;
+                break;
+            case SortBy::Path:
+                cmp = StrCmpLogicalW(a.sort_path.c_str(), b.sort_path.c_str());
                 break;
             case SortBy::Name:
             default:

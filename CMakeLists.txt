@@ -53,6 +53,7 @@ add_library(foo_colorfacet SHARED
     src/art_downloader.cpp
     src/downloader_config.cpp
     src/downloader_window.cpp
+    src/match_picker.cpp
     src/preferences_page.cpp
     src/pane_view.cpp
     src/colorfacet_elem.cpp

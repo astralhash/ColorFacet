@@ -394,6 +394,60 @@ void ArtDownloader::cancel_all() {
     notify_listeners_locked();
 }
 
+bool ArtDownloader::pop_pending_review(PendingMatchReview& out) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_pending_reviews.empty()) return false;
+    out = std::move(m_pending_reviews.front());
+    m_pending_reviews.pop_front();
+    return true;
+}
+
+size_t ArtDownloader::pending_review_count() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_pending_reviews.size();
+}
+
+void ArtDownloader::clear_pending_reviews() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_pending_reviews.clear();
+}
+
+void ArtDownloader::apply_manual_selection(const PendingMatchReview& review, size_t candidate_idx) {
+    if (candidate_idx >= review.candidates.size()) return;
+    const auto& cand = review.candidates[candidate_idx];
+    DownloaderSettings settings = get_downloader_settings();
+
+    bool saved = false;
+    std::wstring saved_path;
+    std::string save_err;
+    if (settings.auto_save_to_folder) {
+        saved = save_image_to_folder(
+            review.track, review.artist, review.art_type, cand.image_bytes, settings, saved_path, save_err);
+    }
+
+    ArtCache::get().inject_downloaded_image(review.art_key, review.art_type, cand.image_bytes, review.notify_hwnd);
+    if (saved && !saved_path.empty()) {
+        size_t slash = saved_path.find_last_of(L'\\');
+        if (slash != std::wstring::npos) {
+            std::string dir_prefix = "file://" + wide_to_utf8(saved_path.substr(0, slash + 1));
+            ArtCache::get().invalidate_no_art_for_prefix(dir_prefix, review.art_type);
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        ++m_progress.found;
+        if (saved) ++m_progress.saved;
+        notify_listeners_locked();
+    }
+
+    std::string status = "Manual: " + cand.source_name + " (" + std::to_string(cand.certainty) + "%)";
+    std::string detail = saved ? ("Saved: " + wide_to_utf8(saved_path))
+                               : (settings.auto_save_to_folder ? ("Displayed only (" + save_err + ")") : "Displayed only (auto-save disabled)");
+    append_log(review.label, status, detail);
+    console::print(("ColorFacet: " + review.label + " [" + status + "] " + detail).c_str());
+}
+
 void ArtDownloader::enqueue(DownloadRequest req) {
     if (!req.track.is_valid()) return;
     if (req.art_type != ArtType::FrontCover && req.art_type != ArtType::Artist) return;
@@ -892,11 +946,12 @@ void ArtDownloader::process_request(const DownloadRequest& req) {
     std::sort(candidates.begin(), candidates.end(),
         [](const Candidate& a, const Candidate& b) { return a.certainty > b.certainty; });
 
-    const int min_cert = req.manual ? std::min(settings.min_certainty_percent, 60) : settings.min_certainty_percent;
+    const int auto_threshold = settings.min_certainty_percent;
 
+    // 1. Try candidates that meet or exceed the configured certainty threshold automatically
     for (const auto& cand : candidates) {
         if (m_abort.is_aborting() || m_cancel_requested) return;
-        if (cand.certainty < min_cert) break;
+        if (cand.certainty < auto_threshold) break;
 
         std::vector<uint8_t> img_bytes;
         if (!http_get(cand.image_url, img_bytes)) continue;
@@ -905,13 +960,12 @@ void ArtDownloader::process_request(const DownloadRequest& req) {
         bool saved = false;
         std::wstring saved_path;
         std::string save_err;
-        if (settings.auto_save_to_folder && cand.certainty >= settings.min_certainty_percent) {
+        if (settings.auto_save_to_folder) {
             saved = save_image_to_folder(req.track, artist, req.art_type, img_bytes, settings, saved_path, save_err);
         }
 
         ArtCache::get().inject_downloaded_image(req.art_key, req.art_type, img_bytes, req.notify_hwnd);
         if (saved && !saved_path.empty()) {
-            // Evict any cached no_art entries for sibling tracks in the saved folder so panes refresh immediately
             size_t slash = saved_path.find_last_of(L'\\');
             if (slash != std::wstring::npos) {
                 std::string dir_prefix = "file://" + wide_to_utf8(saved_path.substr(0, slash + 1));
@@ -929,8 +983,6 @@ void ArtDownloader::process_request(const DownloadRequest& req) {
         std::string detail;
         if (saved) {
             detail = "Saved: " + wide_to_utf8(saved_path);
-        } else if (settings.auto_save_to_folder && cand.certainty < settings.min_certainty_percent) {
-            detail = "Displayed only (below " + std::to_string(settings.min_certainty_percent) + "% auto-save threshold)";
         } else if (!settings.auto_save_to_folder) {
             detail = "Displayed only (auto-save disabled)";
         } else {
@@ -943,11 +995,54 @@ void ArtDownloader::process_request(const DownloadRequest& req) {
         return;
     }
 
+    // 2. Below threshold: if prompt_below_threshold is enabled, fetch top candidate previews for manual selection
+    if (settings.prompt_below_threshold && !m_cancel_requested && !m_abort.is_aborting()) {
+        PendingMatchReview review;
+        review.label = label;
+        review.art_key = req.art_key;
+        review.artist = artist;
+        review.track = req.track;
+        review.art_type = req.art_type;
+        review.notify_hwnd = req.notify_hwnd;
+
+        for (const auto& cand : candidates) {
+            if (m_cancel_requested || m_abort.is_aborting()) return;
+            if (review.candidates.size() >= 6) break;
+            std::vector<uint8_t> img_bytes;
+            if (!http_get(cand.image_url, img_bytes)) continue;
+            if (!is_valid_image_bytes(img_bytes)) continue;
+
+            ReviewCandidate rc;
+            rc.source_name = cand.source_name;
+            rc.matched_artist = cand.matched_artist;
+            rc.matched_album = cand.matched_album;
+            rc.certainty = cand.certainty;
+            rc.image_bytes = std::move(img_bytes);
+            review.candidates.push_back(std::move(rc));
+        }
+
+        if (!review.candidates.empty()) {
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                if (m_pending_reviews.size() < 200) {
+                    m_pending_reviews.push_back(std::move(review));
+                }
+            }
+            append_log(label, "Needs review",
+                "Best match " + std::to_string(candidates.front().certainty) + "% (below " +
+                std::to_string(auto_threshold) + "%) — queued for manual selection");
+            fb2k::inMainThread([]() {
+                notify_match_picker_available();
+            });
+            return;
+        }
+    }
+
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         ++m_progress.failed;
     }
-    std::string best = "Best match was " + std::to_string(candidates.front().certainty) + "% (below " + std::to_string(min_cert) + "% threshold)";
+    std::string best = "Best match was " + std::to_string(candidates.front().certainty) + "% (below " + std::to_string(auto_threshold) + "% threshold)";
     append_log(label, "Skipped", best);
 }
 

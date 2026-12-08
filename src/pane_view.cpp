@@ -342,7 +342,8 @@ PaneView::LayoutMetrics PaneView::compute_layout() const {
     lm.content_w = std::max(1.0f, w);
     lm.content_h = std::max(1.0f, h - lm.header_h);
 
-    const float thumb = static_cast<float>(std::clamp(m_config->thumb_size, 48, 320));
+    const float fixed_thumb = static_cast<float>(std::clamp(m_config->thumb_size, 48, 320));
+    const int fixed_cols = (m_config->fixed_columns >= 2 && m_config->fixed_columns <= 5) ? m_config->fixed_columns : 0;
     const int count = static_cast<int>(m_groups.size());
 
     switch (m_config->view_mode) {
@@ -350,30 +351,55 @@ PaneView::LayoutMetrics PaneView::compute_layout() const {
             lm.cols = 1;
             lm.cell_w = lm.content_w;
             lm.cell_h = 22.0f;
+            lm.thumb = fixed_thumb;
             lm.pad_x = 0.0f;
             break;
         case ViewMode::ArtBottomLabels: {
-            float min_cw = thumb + 18.0f;
-            lm.cols = std::max(1, static_cast<int>(std::floor((lm.content_w - 8.0f) / min_cw)));
-            lm.cell_w = (lm.content_w - 8.0f) / lm.cols;
+            float avail = std::max(40.0f, lm.content_w - 8.0f);
+            if (fixed_cols > 0) {
+                lm.cols = fixed_cols;
+                lm.cell_w = avail / lm.cols;
+                lm.thumb = std::clamp(lm.cell_w - 16.0f, 36.0f, 480.0f);
+            } else {
+                float min_cw = fixed_thumb + 18.0f;
+                lm.cols = std::max(1, static_cast<int>(std::floor(avail / min_cw)));
+                lm.cell_w = avail / lm.cols;
+                lm.thumb = fixed_thumb;
+            }
             bool has_sub = !m_config->subtitle_pattern.empty();
-            lm.cell_h = thumb + (has_sub ? 44.0f : 28.0f);
+            lm.cell_h = lm.thumb + (has_sub ? 44.0f : 28.0f);
             lm.pad_x = 4.0f;
             break;
         }
         case ViewMode::ArtRightLabels: {
-            float min_cw = std::max(thumb + 150.0f, 210.0f);
-            lm.cols = std::max(1, static_cast<int>(std::floor((lm.content_w - 8.0f) / min_cw)));
-            lm.cell_w = (lm.content_w - 8.0f) / lm.cols;
-            lm.cell_h = std::max(thumb + 14.0f, 56.0f);
+            float avail = std::max(40.0f, lm.content_w - 8.0f);
+            if (fixed_cols > 0) {
+                lm.cols = fixed_cols;
+                lm.cell_w = avail / lm.cols;
+                lm.thumb = std::clamp(lm.cell_w * 0.38f, 36.0f, 220.0f);
+            } else {
+                float min_cw = std::max(fixed_thumb + 150.0f, 210.0f);
+                lm.cols = std::max(1, static_cast<int>(std::floor(avail / min_cw)));
+                lm.cell_w = avail / lm.cols;
+                lm.thumb = fixed_thumb;
+            }
+            lm.cell_h = std::max(lm.thumb + 14.0f, 56.0f);
             lm.pad_x = 4.0f;
             break;
         }
         case ViewMode::ArtNoLabels: {
-            float min_cw = thumb + 10.0f;
-            lm.cols = std::max(1, static_cast<int>(std::floor((lm.content_w - 8.0f) / min_cw)));
-            lm.cell_w = (lm.content_w - 8.0f) / lm.cols;
-            lm.cell_h = thumb + 10.0f;
+            float avail = std::max(40.0f, lm.content_w - 8.0f);
+            if (fixed_cols > 0) {
+                lm.cols = fixed_cols;
+                lm.cell_w = avail / lm.cols;
+                lm.thumb = std::clamp(lm.cell_w - 10.0f, 36.0f, 480.0f);
+            } else {
+                float min_cw = fixed_thumb + 10.0f;
+                lm.cols = std::max(1, static_cast<int>(std::floor(avail / min_cw)));
+                lm.cell_w = avail / lm.cols;
+                lm.thumb = fixed_thumb;
+            }
+            lm.cell_h = lm.thumb + 10.0f;
             lm.pad_x = 4.0f;
             break;
         }
@@ -523,13 +549,13 @@ void PaneView::on_paint() {
                         draw_text_item(idx, cell_rc, sel, hov);
                         break;
                     case ViewMode::ArtBottomLabels:
-                        draw_art_bottom_item(idx, cell_rc, sel, hov);
+                        draw_art_bottom_item(idx, cell_rc, lm.thumb, sel, hov);
                         break;
                     case ViewMode::ArtRightLabels:
-                        draw_art_right_item(idx, cell_rc, sel, hov);
+                        draw_art_right_item(idx, cell_rc, lm.thumb, sel, hov);
                         break;
                     case ViewMode::ArtNoLabels:
-                        draw_art_nolabel_item(idx, cell_rc, sel, hov);
+                        draw_art_nolabel_item(idx, cell_rc, lm.thumb, sel, hov);
                         break;
                 }
             }
@@ -627,9 +653,8 @@ void PaneView::draw_text_item(int idx, const D2D1_RECT_F& rc, bool selected, boo
     }
 }
 
-void PaneView::draw_art_bottom_item(int idx, const D2D1_RECT_F& rc, bool selected, bool hovered) {
+void PaneView::draw_art_bottom_item(int idx, const D2D1_RECT_F& rc, float thumb, bool selected, bool hovered) {
     const FacetGroup& g = m_groups[idx];
-    const float thumb = static_cast<float>(std::clamp(m_config->thumb_size, 48, 320));
     D2D1_COLOR_F bg = colorref_to_d2d(m_theme.bg);
     D2D1_COLOR_F text = colorref_to_d2d(m_theme.text);
     D2D1_COLOR_F sel_col = colorref_to_d2d(m_theme.selection);
@@ -673,9 +698,8 @@ void PaneView::draw_art_bottom_item(int idx, const D2D1_RECT_F& rc, bool selecte
     }
 }
 
-void PaneView::draw_art_right_item(int idx, const D2D1_RECT_F& rc, bool selected, bool hovered) {
+void PaneView::draw_art_right_item(int idx, const D2D1_RECT_F& rc, float thumb, bool selected, bool hovered) {
     const FacetGroup& g = m_groups[idx];
-    const float thumb = static_cast<float>(std::clamp(m_config->thumb_size, 48, 320));
     D2D1_COLOR_F bg = colorref_to_d2d(m_theme.bg);
     D2D1_COLOR_F text = colorref_to_d2d(m_theme.text);
     D2D1_COLOR_F sel_col = colorref_to_d2d(m_theme.selection);
@@ -727,9 +751,8 @@ void PaneView::draw_art_right_item(int idx, const D2D1_RECT_F& rc, bool selected
     }
 }
 
-void PaneView::draw_art_nolabel_item(int idx, const D2D1_RECT_F& rc, bool selected, bool hovered) {
+void PaneView::draw_art_nolabel_item(int idx, const D2D1_RECT_F& rc, float thumb, bool selected, bool hovered) {
     const FacetGroup& g = m_groups[idx];
-    const float thumb = static_cast<float>(std::clamp(m_config->thumb_size, 48, 320));
     D2D1_COLOR_F sel_col = colorref_to_d2d(m_theme.selection);
 
     float art_x = rc.left + ((rc.right - rc.left) - thumb) * 0.5f;
@@ -989,12 +1012,14 @@ void PaneView::on_mouse_move(int x, int y) {
 
 void PaneView::on_mouse_wheel(short delta, WPARAM keys) {
     if ((keys & MK_CONTROL) && m_config && m_config->view_mode != ViewMode::Text) {
-        // Ctrl + Mouse Wheel: zoom album art thumbnails!
+        // Ctrl + Mouse Wheel: zoom album art thumbnails (switches out of fixed-columns mode smoothly)
+        LayoutMetrics old_lm = compute_layout();
+        int cur_sz = (m_config->fixed_columns > 0) ? static_cast<int>(std::round(old_lm.thumb)) : m_config->thumb_size;
         int step = (delta > 0) ? 16 : -16;
-        int next = std::clamp(m_config->thumb_size + step, 48, 320);
-        if (next != m_config->thumb_size) {
-            LayoutMetrics old_lm = compute_layout();
+        int next = std::clamp(cur_sz + step, 48, 320);
+        if (next != m_config->thumb_size || m_config->fixed_columns != 0) {
             float ratio = (old_lm.total_h > 0.0f) ? (m_scroll_y / old_lm.total_h) : 0.0f;
+            m_config->fixed_columns = 0;
             m_config->thumb_size = next;
             LayoutMetrics new_lm = compute_layout();
             m_scroll_y = std::clamp(ratio * new_lm.total_h, 0.0f, std::max(0.0f, new_lm.total_h - new_lm.content_h));

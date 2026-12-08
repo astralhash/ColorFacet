@@ -23,6 +23,7 @@ enum class SortBy : uint32_t {
     TrackCount = 1,
     Duration = 2,
     Year = 3,
+    Path = 4,
 };
 
 enum class SelectionAction : uint32_t {
@@ -75,6 +76,7 @@ struct PaneConfig {
     ViewMode view_mode = ViewMode::Text;
     ArtType art_type = ArtType::FrontCover;
     int thumb_size = 128; // DIPs (48..320)
+    int fixed_columns = 0; // 0 = fixed px (thumb_size), 2..5 = keep N items per row fitting width
     SortBy sort_by = SortBy::Name;
     bool sort_descending = false;
     bool show_all_item = true;
@@ -83,7 +85,7 @@ struct PaneConfig {
 };
 
 struct ElementConfig {
-    static constexpr uint32_t kVersion = 1;
+    static constexpr uint32_t kVersion = 2;
 
     std::vector<PaneConfig> panes;
     bool show_search_bar = true;
@@ -138,6 +140,7 @@ struct ElementConfig {
             out << static_cast<uint32_t>(p.view_mode);
             out << static_cast<uint32_t>(p.art_type);
             out << static_cast<int32_t>(p.thumb_size);
+            out << static_cast<int32_t>(p.fixed_columns);
             out << static_cast<uint32_t>(p.sort_by);
             out << static_cast<uint32_t>(p.sort_descending ? 1 : 0);
             out << static_cast<uint32_t>(p.show_all_item ? 1 : 0);
@@ -155,7 +158,7 @@ struct ElementConfig {
             ui_element_config_parser in(data);
             uint32_t version = 0;
             in >> version;
-            if (version != kVersion) {
+            if (version != 1 && version != kVersion) {
                 return make_default();
             }
             ElementConfig cfg;
@@ -175,15 +178,21 @@ struct ElementConfig {
                 pfc::string8 title, pat, sub;
                 uint32_t vm = 0, at = 0, sb = 0, desc = 0, all = 1, stats = 1;
                 int32_t ts = 128;
+                int32_t fc = 0;
                 float w = 1.0f;
-                in >> title >> pat >> sub >> vm >> at >> ts >> sb >> desc >> all >> stats >> w;
+                if (version >= 2) {
+                    in >> title >> pat >> sub >> vm >> at >> ts >> fc >> sb >> desc >> all >> stats >> w;
+                } else {
+                    in >> title >> pat >> sub >> vm >> at >> ts >> sb >> desc >> all >> stats >> w;
+                }
                 p.title = title.c_str();
                 p.pattern = pat.c_str();
                 p.subtitle_pattern = sub.c_str();
                 p.view_mode = static_cast<ViewMode>(std::min<uint32_t>(vm, 3));
                 p.art_type = static_cast<ArtType>(std::min<uint32_t>(at, 4));
                 p.thumb_size = std::clamp<int>(ts, 48, 320);
-                p.sort_by = static_cast<SortBy>(std::min<uint32_t>(sb, 3));
+                p.fixed_columns = (fc >= 2 && fc <= 5) ? fc : 0;
+                p.sort_by = static_cast<SortBy>(std::min<uint32_t>(sb, 4));
                 p.sort_descending = (desc != 0);
                 p.show_all_item = (all != 0);
                 p.show_stats_column = (stats != 0);

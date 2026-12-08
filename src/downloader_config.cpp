@@ -19,6 +19,7 @@ constexpr GUID g_cfg_album_filename   = { 0x1a7e2c11, 0x4b90, 0x41a2, { 0x81, 0x
 constexpr GUID g_cfg_artist_filename  = { 0x1a7e2c11, 0x4b90, 0x41a2, { 0x81, 0x10, 0x5c, 0x2a, 0x9e, 0x3b, 0x70, 0x0b } };
 constexpr GUID g_cfg_artist_parent    = { 0x1a7e2c11, 0x4b90, 0x41a2, { 0x81, 0x10, 0x5c, 0x2a, 0x9e, 0x3b, 0x70, 0x0c } };
 constexpr GUID g_cfg_overwrite        = { 0x1a7e2c11, 0x4b90, 0x41a2, { 0x81, 0x10, 0x5c, 0x2a, 0x9e, 0x3b, 0x70, 0x0d } };
+constexpr GUID g_cfg_prompt_below     = { 0x1a7e2c11, 0x4b90, 0x41a2, { 0x81, 0x10, 0x5c, 0x2a, 0x9e, 0x3b, 0x70, 0x0e } };
 
 // General cfg_var GUIDs
 constexpr GUID g_cfg_columns          = { 0x1a7e2c11, 0x4b90, 0x41a2, { 0x81, 0x10, 0x5c, 0x2a, 0x9e, 0x3b, 0x70, 0x20 } };
@@ -42,6 +43,7 @@ cfg_string cfg_album_filename(g_cfg_album_filename, "folder.jpg");
 cfg_string cfg_artist_filename(g_cfg_artist_filename, "artist.jpg");
 cfg_bool   cfg_save_artist_to_parent(g_cfg_artist_parent, true);
 cfg_bool   cfg_overwrite_existing(g_cfg_overwrite, false);
+cfg_bool   cfg_prompt_below_threshold(g_cfg_prompt_below, false);
 
 cfg_string cfg_columns(g_cfg_columns, "");
 cfg_int    cfg_dbl_action(g_cfg_dbl_action, static_cast<int>(DoubleClickAction::SendAndPlay));
@@ -112,6 +114,7 @@ DownloaderSettings read_dl_from_cfg() {
     s.auto_download_artist = cfg_auto_download_artist.get();
     s.auto_save_to_folder = cfg_auto_save_to_folder.get();
     s.min_certainty_percent = std::clamp<int>(static_cast<int>(cfg_min_certainty_percent.get()), 50, 100);
+    s.prompt_below_threshold = cfg_prompt_below_threshold.get();
     s.src_itunes = cfg_src_itunes.get();
     s.src_musicbrainz = cfg_src_musicbrainz.get();
     s.src_deezer_album = cfg_src_deezer_album.get();
@@ -203,6 +206,7 @@ void set_downloader_settings(const DownloaderSettings& s) {
     cfg_auto_download_artist = s.auto_download_artist;
     cfg_auto_save_to_folder = s.auto_save_to_folder;
     cfg_min_certainty_percent = std::clamp(s.min_certainty_percent, 50, 100);
+    cfg_prompt_below_threshold = s.prompt_below_threshold;
 
     cfg_src_itunes = s.src_itunes;
     cfg_src_musicbrainz = s.src_musicbrainz;
