@@ -66,8 +66,6 @@ void filter_tracks_by_query(
         auto sfm = search_filter_manager_v2::get();
         auto filter = sfm->create_ex(query_utf8.c_str(), nullptr, search_filter_manager_v2::KFlagSuppressNotify);
         if (filter.is_valid()) {
-            std::vector<bool> results(n, false);
-            // Note: std::vector<bool> has no .data(), use uint8_t / raw bool array
             std::unique_ptr<bool[]> mask(new bool[n]);
             filter->test_multi(all_tracks, mask.get());
             for (size_t i = 0; i < n; ++i) {

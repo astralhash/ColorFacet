@@ -1,4 +1,5 @@
 #include "pch.h"
+#include <foobar2000/SDK/coreDarkMode.h>
 #include "downloader_config.h"
 #include "art_downloader.h"
 #include "colorfacet_elem.h"
@@ -7,9 +8,10 @@ namespace colorfacet {
 
 namespace {
 
-constexpr wchar_t kGenPrefsClassName[] = L"ColorFacetGenPrefsPageWnd";
-constexpr wchar_t kDlPrefsClassName[]  = L"ColorFacetDlPrefsPageWnd";
-constexpr wchar_t kColEditDlgClass[]   = L"ColorFacetColEditDlg";
+constexpr wchar_t kGenPrefsClassName[]    = L"ColorFacetGenPrefsPageWnd";
+constexpr wchar_t kDlPrefsClassName[]     = L"ColorFacetDlPrefsPageWnd";
+constexpr wchar_t kSearchPrefsClassName[] = L"ColorFacetSearchPrefsPageWnd";
+constexpr wchar_t kColEditDlgClass[]      = L"ColorFacetColEditDlg";
 
 // ============================================================================
 // Modal dialog for Add/Edit Column in General Preferences
@@ -229,7 +231,7 @@ bool general_equal(const GeneralSettings& a, const GeneralSettings& b) {
 class ColorFacetGeneralPrefsInstance : public preferences_page_instance {
 public:
     ColorFacetGeneralPrefsInstance(HWND parent, preferences_page_callback::ptr cb)
-        : m_callback(cb), m_is_dark(ui_config_manager::g_is_dark_mode())
+        : m_callback(cb)
     {
         create_window(parent);
     }
@@ -294,17 +296,9 @@ private:
         m_dpi = GetDpiForWindow(parent);
         if (m_dpi < 96) m_dpi = 96;
 
-        if (m_is_dark) {
-            m_bg_col = RGB(32, 32, 32);
-            m_list_bg_col = RGB(24, 24, 24);
-            m_edit_bg_col = RGB(45, 45, 45);
-            m_text_col = RGB(240, 240, 240);
-        } else {
-            m_bg_col = GetSysColor(COLOR_WINDOW);
-            m_list_bg_col = GetSysColor(COLOR_WINDOW);
-            m_edit_bg_col = GetSysColor(COLOR_WINDOW);
-            m_text_col = GetSysColor(COLOR_WINDOWTEXT);
-        }
+        m_bg_col = GetSysColor(COLOR_WINDOW);
+        m_edit_bg_col = GetSysColor(COLOR_WINDOW);
+        m_text_col = GetSysColor(COLOR_WINDOWTEXT);
         m_bg_brush = CreateSolidBrush(m_bg_col);
         m_edit_brush = CreateSolidBrush(m_edit_bg_col);
 
@@ -326,7 +320,6 @@ private:
                 S(x), S(y), S(w), S(h), m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                 core_api::get_my_instance(), nullptr);
             SendMessageW(hw, WM_SETFONT, reinterpret_cast<WPARAM>(bold ? m_font_bold : m_font), FALSE);
-            if (m_is_dark) SetWindowTheme(hw, (wcscmp(cls, L"COMBOBOX") == 0 || wcscmp(cls, L"EDIT") == 0) ? L"DarkMode_CFD" : L"DarkMode_Explorer", nullptr);
             return hw;
         };
 
@@ -344,9 +337,11 @@ private:
         m_list_cols = mk(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP,
             0, x, y, w, 155, kGenListCols);
         ListView_SetExtendedListViewStyle(m_list_cols, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
-        ListView_SetBkColor(m_list_cols, m_list_bg_col);
-        ListView_SetTextBkColor(m_list_cols, m_list_bg_col);
-        ListView_SetTextColor(m_list_cols, m_text_col);
+        if (!m_dark) {
+            ListView_SetBkColor(m_list_cols, m_bg_col);
+            ListView_SetTextBkColor(m_list_cols, m_bg_col);
+            ListView_SetTextColor(m_list_cols, m_text_col);
+        }
         {
             LVCOLUMNW c1 = {}; c1.mask = LVCF_TEXT | LVCF_WIDTH; c1.pszText = const_cast<LPWSTR>(L"Name");    c1.cx = S(155);
             LVCOLUMNW c2 = {}; c2.mask = LVCF_TEXT | LVCF_WIDTH; c2.pszText = const_cast<LPWSTR>(L"Pattern"); c2.cx = S(295);
@@ -397,6 +392,7 @@ private:
         mk(L"BUTTON", L"Open ColorFacet", BS_PUSHBUTTON | WS_TABSTOP, 0, x + 4, y, 130, 26, kGenBtnOpenFacet);
 
         write_ui(get_general_settings());
+        m_dark.AddDialogWithControls(m_hwnd);
     }
 
     void populate_columns_list() {
@@ -453,7 +449,8 @@ private:
         switch (msg) {
             case WM_ERASEBKGND: {
                 RECT rc; GetClientRect(m_hwnd, &rc);
-                FillRect(reinterpret_cast<HDC>(wp), &rc, m_bg_brush);
+                HBRUSH br = reinterpret_cast<HBRUSH>(SendMessageW(m_hwnd, WM_CTLCOLORDLG, wp, reinterpret_cast<LPARAM>(m_hwnd)));
+                FillRect(reinterpret_cast<HDC>(wp), &rc, br ? br : m_bg_brush);
                 return 1;
             }
             case WM_CTLCOLORSTATIC:
@@ -485,7 +482,7 @@ private:
                     GlobalColumnDef col;
                     col.name = "Custom";
                     col.pattern = "%album%";
-                    if (show_column_edit_dialog(m_hwnd, col, m_is_dark)) {
+                    if (show_column_edit_dialog(m_hwnd, col, static_cast<bool>(m_dark))) {
                         m_columns.push_back(std::move(col));
                         populate_columns_list();
                         if (m_callback.is_valid()) m_callback->on_state_changed();
@@ -495,7 +492,7 @@ private:
                 if (id == kGenBtnEdit && code == BN_CLICKED) {
                     int sel = ListView_GetNextItem(m_list_cols, -1, LVNI_SELECTED);
                     if (sel >= 0 && sel < static_cast<int>(m_columns.size())) {
-                        if (show_column_edit_dialog(m_hwnd, m_columns[sel], m_is_dark)) {
+                        if (show_column_edit_dialog(m_hwnd, m_columns[sel], static_cast<bool>(m_dark))) {
                             populate_columns_list();
                             if (m_callback.is_valid()) m_callback->on_state_changed();
                         }
@@ -528,12 +525,11 @@ private:
     }
 
     preferences_page_callback::ptr m_callback;
+    fb2k::CCoreDarkModeHooks m_dark;
     HWND m_hwnd = nullptr;
     UINT m_dpi = 96;
-    bool m_is_dark = false;
     bool m_populating = false;
     COLORREF m_bg_col = RGB(255, 255, 255);
-    COLORREF m_list_bg_col = RGB(255, 255, 255);
     COLORREF m_edit_bg_col = RGB(255, 255, 255);
     COLORREF m_text_col = RGB(0, 0, 0);
     HBRUSH m_bg_brush = nullptr;
@@ -619,7 +615,7 @@ bool settings_equal(const DownloaderSettings& a, const DownloaderSettings& b) {
 class ColorFacetDownloaderPrefsInstance : public preferences_page_instance {
 public:
     ColorFacetDownloaderPrefsInstance(HWND parent, preferences_page_callback::ptr callback)
-        : m_callback(callback), m_is_dark(ui_config_manager::g_is_dark_mode())
+        : m_callback(callback)
     {
         create_window(parent);
     }
@@ -682,7 +678,8 @@ private:
         switch (msg) {
             case WM_ERASEBKGND: {
                 RECT rc; GetClientRect(m_hwnd, &rc);
-                FillRect(reinterpret_cast<HDC>(wp), &rc, m_bg_brush);
+                HBRUSH br = reinterpret_cast<HBRUSH>(SendMessageW(m_hwnd, WM_CTLCOLORDLG, wp, reinterpret_cast<LPARAM>(m_hwnd)));
+                FillRect(reinterpret_cast<HDC>(wp), &rc, br ? br : m_bg_brush);
                 return 1;
             }
             case WM_CTLCOLORSTATIC:
@@ -731,15 +728,9 @@ private:
         if (m_dpi < 96) m_dpi = 96;
         auto S = [this](int dips) -> int { return MulDiv(dips, static_cast<int>(m_dpi), 96); };
 
-        if (m_is_dark) {
-            m_bg_col = RGB(32, 32, 32);
-            m_edit_bg_col = RGB(48, 48, 48);
-            m_text_col = RGB(240, 240, 240);
-        } else {
-            m_bg_col = GetSysColor(COLOR_WINDOW);
-            m_edit_bg_col = GetSysColor(COLOR_WINDOW);
-            m_text_col = GetSysColor(COLOR_WINDOWTEXT);
-        }
+        m_bg_col = GetSysColor(COLOR_WINDOW);
+        m_edit_bg_col = GetSysColor(COLOR_WINDOW);
+        m_text_col = GetSysColor(COLOR_WINDOWTEXT);
         m_bg_brush = CreateSolidBrush(m_bg_col);
         m_edit_brush = CreateSolidBrush(m_edit_bg_col);
 
@@ -761,7 +752,6 @@ private:
                 S(x), S(y), S(w), S(h), m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                 core_api::get_my_instance(), nullptr);
             SendMessageW(hw, WM_SETFONT, reinterpret_cast<WPARAM>(bold ? m_font_bold : m_font), FALSE);
-            if (m_is_dark) SetWindowTheme(hw, wcscmp(cls, L"EDIT") == 0 ? L"DarkMode_CFD" : L"DarkMode_Explorer", nullptr);
             return hw;
         };
 
@@ -806,7 +796,7 @@ private:
         m_chk_tadb_artist = make(L"BUTTON", L"TheAudioDB", BS_AUTOCHECKBOX | WS_TABSTOP, 0, x + 185, y, 110, 20, kIdSrcAudioDBArtist);
         y += 32;
 
-        make(L"STATIC", L"Filename & Folder Preferences", 0, 0, x, y, w, 20, 0, true);
+        make(L"STATIC", L"Filename & Folder Preferences", SS_NOPREFIX, 0, x, y, w, 20, 0, true);
         y += 24;
         make(L"STATIC", L"Album cover filename:", 0, 0, x + 8, y + 3, 145, 18, 0);
         m_edit_album_fn = make(L"EDIT", L"folder.jpg", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE,
@@ -833,6 +823,7 @@ private:
         SendMessageW(m_edit_artist_fn, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, pad);
 
         write_ui(get_downloader_settings());
+        m_dark.AddDialogWithControls(m_hwnd);
     }
 
     void write_ui(const DownloaderSettings& s) {
@@ -900,9 +891,9 @@ private:
     }
 
     preferences_page_callback::ptr m_callback;
+    fb2k::CCoreDarkModeHooks m_dark;
     HWND m_hwnd = nullptr;
     UINT m_dpi = 96;
-    bool m_is_dark = false;
     bool m_populating = false;
     HFONT m_font = nullptr;
     HFONT m_font_bold = nullptr;
@@ -941,6 +932,205 @@ public:
 };
 
 static preferences_page_factory_t<ColorFacetDownloaderPrefsPage> g_colorfacet_dl_prefs_factory;
+
+// ============================================================================
+// Page 3: Preferences -> Media Library -> ColorFacet -> Search
+// ============================================================================
+enum SearchCtrlId : int {
+    kSearchRadioPlayNow = 2201,
+    kSearchRadioFocusPane,
+};
+
+bool search_settings_equal(const SearchSettings& a, const SearchSettings& b) {
+    return a.enter_action == b.enter_action;
+}
+
+class ColorFacetSearchPrefsInstance : public preferences_page_instance {
+public:
+    ColorFacetSearchPrefsInstance(HWND parent, preferences_page_callback::ptr callback)
+        : m_callback(callback)
+    {
+        create_window(parent);
+    }
+
+    ~ColorFacetSearchPrefsInstance() {
+        if (m_hwnd && IsWindow(m_hwnd)) DestroyWindow(m_hwnd);
+        if (m_font) DeleteObject(m_font);
+        if (m_font_bold) DeleteObject(m_font_bold);
+        if (m_bg_brush) DeleteObject(m_bg_brush);
+    }
+
+    t_uint32 get_state() override {
+        t_uint32 state = preferences_state::resettable | preferences_state::dark_mode_supported;
+        if (!search_settings_equal(read_ui(), get_search_settings())) state |= preferences_state::changed;
+        return state;
+    }
+
+    fb2k::hwnd_t get_wnd() override { return m_hwnd; }
+
+    void apply() override {
+        set_search_settings(read_ui());
+        if (m_callback.is_valid()) m_callback->on_state_changed();
+    }
+
+    void reset() override {
+        write_ui(get_default_search_settings());
+        if (m_callback.is_valid()) m_callback->on_state_changed();
+    }
+
+private:
+    static ATOM register_class() {
+        static ATOM atom = 0;
+        if (!atom) {
+            WNDCLASSEXW wc = {};
+            wc.cbSize = sizeof(wc);
+            wc.lpfnWndProc = &ColorFacetSearchPrefsInstance::wnd_proc;
+            wc.hInstance = core_api::get_my_instance();
+            wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+            wc.lpszClassName = kSearchPrefsClassName;
+            atom = RegisterClassExW(&wc);
+        }
+        return atom;
+    }
+
+    static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+        auto* self = reinterpret_cast<ColorFacetSearchPrefsInstance*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (msg == WM_NCCREATE) {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+            self = reinterpret_cast<ColorFacetSearchPrefsInstance*>(cs->lpCreateParams);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+            self->m_hwnd = hwnd;
+        }
+        if (self) return self->handle_message(msg, wp, lp);
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    LRESULT handle_message(UINT msg, WPARAM wp, LPARAM lp) {
+        switch (msg) {
+            case WM_ERASEBKGND: {
+                RECT rc; GetClientRect(m_hwnd, &rc);
+                HBRUSH br = reinterpret_cast<HBRUSH>(SendMessageW(m_hwnd, WM_CTLCOLORDLG, wp, reinterpret_cast<LPARAM>(m_hwnd)));
+                FillRect(reinterpret_cast<HDC>(wp), &rc, br ? br : m_bg_brush);
+                return 1;
+            }
+            case WM_CTLCOLORSTATIC:
+            case WM_CTLCOLORBTN: {
+                HDC hdc = reinterpret_cast<HDC>(wp);
+                SetTextColor(hdc, m_text_col);
+                SetBkColor(hdc, m_bg_col);
+                return reinterpret_cast<LRESULT>(m_bg_brush);
+            }
+            case WM_COMMAND: {
+                if (!m_populating && HIWORD(wp) == BN_CLICKED) {
+                    if (m_callback.is_valid()) m_callback->on_state_changed();
+                }
+                return 0;
+            }
+        }
+        return DefWindowProcW(m_hwnd, msg, wp, lp);
+    }
+
+    void create_window(HWND parent) {
+        register_class();
+        m_dpi = GetDpiForWindow(parent);
+        if (m_dpi < 96) m_dpi = 96;
+        auto S = [this](int dips) -> int { return MulDiv(dips, static_cast<int>(m_dpi), 96); };
+
+        m_bg_col = GetSysColor(COLOR_WINDOW);
+        m_text_col = GetSysColor(COLOR_WINDOWTEXT);
+        m_bg_brush = CreateSolidBrush(m_bg_col);
+
+        m_font = CreateFontW(-MulDiv(9, static_cast<int>(m_dpi), 72), 0, 0, 0, FW_NORMAL,
+            FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+        m_font_bold = CreateFontW(-MulDiv(10, static_cast<int>(m_dpi), 72), 0, 0, 0, FW_SEMIBOLD,
+            FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+
+        m_hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, kSearchPrefsClassName, L"Search",
+            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+            0, 0, S(500), S(320), parent, nullptr, core_api::get_my_instance(), this);
+        if (!m_hwnd) return;
+
+        auto make = [&](const wchar_t* cls, const wchar_t* txt, DWORD style,
+                        int x, int y, int w, int h, int id, bool bold = false) -> HWND {
+            HWND hw = CreateWindowExW(0, cls, txt, WS_CHILD | WS_VISIBLE | style,
+                S(x), S(y), S(w), S(h), m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+                core_api::get_my_instance(), nullptr);
+            SendMessageW(hw, WM_SETFONT, reinterpret_cast<WPARAM>(bold ? m_font_bold : m_font), FALSE);
+            return hw;
+        };
+
+        int y = 10;
+        const int x = 14;
+        const int w = 460;
+
+        make(L"STATIC", L"Filter & Search Behavior", SS_NOPREFIX, x, y, w, 20, 0, true);
+        y += 26;
+
+        make(L"STATIC", L"Enter key in filter box:", SS_NOPREFIX, x + 8, y, w - 8, 18, 0);
+        y += 22;
+
+        m_radio_play_now = make(L"BUTTON", L"Play filtered result immediately (single Enter)",
+            BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, x + 16, y, w - 16, 20, kSearchRadioPlayNow);
+        y += 24;
+
+        m_radio_focus_pane = make(L"BUTTON", L"Focus pane first, play on second Enter (double Enter)",
+            BS_AUTORADIOBUTTON | WS_TABSTOP, x + 16, y, w - 16, 20, kSearchRadioFocusPane);
+        y += 32;
+
+        make(L"STATIC",
+            L"Tip: Start typing in any pane to jump to the filter box and filter instantly. "
+            L"Press Down Arrow in the filter box to move focus into the active pane for keyboard navigation, "
+            L"or Esc to clear the filter.",
+            WS_GROUP | SS_NOPREFIX, x + 8, y, w - 8, 54, 0);
+
+        write_ui(get_search_settings());
+        m_dark.AddDialogWithControls(m_hwnd);
+    }
+
+    void write_ui(const SearchSettings& s) {
+        m_populating = true;
+        bool play_now = (s.enter_action == SearchEnterAction::PlayImmediately);
+        SendMessageW(m_radio_play_now, BM_SETCHECK, play_now ? BST_CHECKED : BST_UNCHECKED, 0);
+        SendMessageW(m_radio_focus_pane, BM_SETCHECK, play_now ? BST_UNCHECKED : BST_CHECKED, 0);
+        m_populating = false;
+    }
+
+    SearchSettings read_ui() const {
+        SearchSettings s;
+        bool focus_first = (SendMessageW(m_radio_focus_pane, BM_GETCHECK, 0, 0) == BST_CHECKED);
+        s.enter_action = focus_first ? SearchEnterAction::FocusPaneFirst : SearchEnterAction::PlayImmediately;
+        return s;
+    }
+
+    preferences_page_callback::ptr m_callback;
+    fb2k::CCoreDarkModeHooks m_dark;
+    HWND m_hwnd = nullptr;
+    UINT m_dpi = 96;
+    bool m_populating = false;
+    HFONT m_font = nullptr;
+    HFONT m_font_bold = nullptr;
+    HBRUSH m_bg_brush = nullptr;
+    COLORREF m_bg_col = RGB(255, 255, 255);
+    COLORREF m_text_col = RGB(0, 0, 0);
+
+    HWND m_radio_play_now = nullptr;
+    HWND m_radio_focus_pane = nullptr;
+};
+
+class ColorFacetSearchPrefsPage : public preferences_page_v3 {
+public:
+    const char* get_name() override { return "Search"; }
+    GUID get_guid() override { return guid_colorfacet_search_prefs; }
+    GUID get_parent_guid() override { return guid_colorfacet_prefs; }
+
+    preferences_page_instance::ptr instantiate(fb2k::hwnd_t parent, preferences_page_callback::ptr callback) override {
+        return new service_impl_t<ColorFacetSearchPrefsInstance>(static_cast<HWND>(parent), callback);
+    }
+};
+
+static preferences_page_factory_t<ColorFacetSearchPrefsPage> g_colorfacet_search_prefs_factory;
 
 } // namespace
 } // namespace colorfacet

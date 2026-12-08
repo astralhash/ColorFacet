@@ -44,8 +44,11 @@ private:
     static LRESULT CALLBACK search_edit_subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR uIdSubclass, DWORD_PTR dwRefData);
     LRESULT handle_message(UINT msg, WPARAM wp, LPARAM lp);
 
-    void focus_search_bar();
     void clear_search_filter(bool refocus_pane);
+    void focus_active_pane_for_nav();
+    bool should_start_filter_on_char(wchar_t ch) const;
+    void begin_filter_with_char(wchar_t ch, LPARAM lparam);
+    void sync_search_filter_from_edit(bool force = false);
 
     void rebuild_panes();
     void layout_children();
@@ -108,6 +111,7 @@ private:
     metadb_handle_list m_all_library_tracks;
     metadb_handle_list m_filtered_tracks;
     std::string m_search_query;
+    bool m_suppress_search_change = false;
     std::wstring m_status_text;
     size_t m_active_pane = 0;
 

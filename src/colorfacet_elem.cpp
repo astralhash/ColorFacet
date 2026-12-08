@@ -105,7 +105,7 @@ LRESULT CALLBACK pattern_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 } // namespace
 
 ColorFacetElement::ColorFacetElement(ui_element_config::ptr cfg, ui_element_instance_callback_ptr callback)
-    : message_filter_impl_base(WM_KEYDOWN, WM_KEYDOWN)
+    : message_filter_impl_base(WM_CHAR, WM_CHAR)
     , m_callback(callback)
     , m_config(ElementConfig::deserialize(cfg))
 {
@@ -168,7 +168,7 @@ bool ColorFacetElement::create_window(HWND parent) {
         core_api::get_my_instance(),
         nullptr);
     SendMessageW(m_search_edit, EM_SETCUEBANNER, TRUE,
-        reinterpret_cast<LPARAM>(L"Filter library... (Ctrl+F)"));
+        reinterpret_cast<LPARAM>(L"Filter library..."));
     SetWindowSubclass(m_search_edit, &ColorFacetElement::search_edit_subclass_proc, 1, reinterpret_cast<DWORD_PTR>(this));
 
     m_clear_btn = CreateWindowExW(
@@ -259,13 +259,12 @@ void ColorFacetElement::schedule_library_refresh() {
 }
 
 bool ColorFacetElement::pretranslate_message(MSG* p_msg) {
-    if (!m_hwnd || !p_msg || p_msg->message != WM_KEYDOWN) return false;
-    if (p_msg->wParam == 'F' &&
-        (GetKeyState(VK_CONTROL) & 0x8000) != 0 &&
-        (GetKeyState(VK_MENU) & 0x8000) == 0 &&
-        (GetKeyState(VK_SHIFT) & 0x8000) == 0) {
-        if (p_msg->hwnd == m_hwnd || IsChild(m_hwnd, p_msg->hwnd)) {
-            focus_search_bar();
+    if (!m_hwnd || !p_msg || p_msg->message != WM_CHAR) return false;
+    if (!IsWindowVisible(m_hwnd) || !IsWindowEnabled(m_hwnd)) return false;
+    if (p_msg->hwnd != m_search_edit && (p_msg->hwnd == m_hwnd || IsChild(m_hwnd, p_msg->hwnd))) {
+        wchar_t ch = static_cast<wchar_t>(p_msg->wParam);
+        if (should_start_filter_on_char(ch)) {
+            begin_filter_with_char(ch, p_msg->lParam);
             return true;
         }
     }
@@ -281,7 +280,7 @@ LRESULT CALLBACK ColorFacetElement::search_edit_subclass_proc(
             LRESULT code = DefSubclassProc(hwnd, msg, wp, lp);
             if (lp) {
                 const auto* m = reinterpret_cast<const MSG*>(lp);
-                if (m->message == WM_KEYDOWN && (m->wParam == VK_ESCAPE || m->wParam == VK_RETURN)) {
+                if (m->message == WM_KEYDOWN && (m->wParam == VK_ESCAPE || m->wParam == VK_RETURN || m->wParam == VK_DOWN)) {
                     code |= DLGC_WANTALLKEYS;
                 }
             }
@@ -293,27 +292,36 @@ LRESULT CALLBACK ColorFacetElement::search_edit_subclass_proc(
                 self->clear_search_filter(true);
                 return 0;
             }
+            if (wp == VK_DOWN && !ctrl && (GetKeyState(VK_MENU) & 0x8000) == 0 && self) {
+                self->sync_search_filter_from_edit(false);
+                self->focus_active_pane_for_nav();
+                return 0;
+            }
             if (wp == VK_RETURN && self) {
-                KillTimer(self->m_hwnd, kTimerSearch);
-                int len = GetWindowTextLengthW(hwnd);
-                std::wstring wq(len, L'\0');
-                if (len > 0) GetWindowTextW(hwnd, wq.data(), len + 1);
-                self->m_search_query = wide_to_utf8(wq);
-                self->apply_search_filter(true);
-                if (!self->m_panes.empty()) {
-                    size_t target = std::min(self->m_active_pane, self->m_panes.size() - 1);
-                    SetFocus(self->m_panes[target]->hwnd());
+                self->sync_search_filter_from_edit(false);
+                SearchSettings ss = get_search_settings();
+                if (ss.enter_action == SearchEnterAction::PlayImmediately) {
+                    if (!self->m_panes.empty() && self->m_filtered_tracks.get_count() > 0) {
+                        self->on_pane_double_click(self->m_panes.size() - 1);
+                        size_t target = std::min(self->m_active_pane, self->m_panes.size() - 1);
+                        SetFocus(self->m_panes[target]->hwnd());
+                    }
+                } else {
+                    if (!self->m_panes.empty()) {
+                        size_t target = std::min(self->m_active_pane, self->m_panes.size() - 1);
+                        SetFocus(self->m_panes[target]->hwnd());
+                    }
                 }
                 return 0;
             }
-            if (ctrl && (wp == 'F' || wp == 'A')) {
+            if (ctrl && wp == 'A') {
                 SendMessageW(hwnd, EM_SETSEL, 0, -1);
                 return 0;
             }
             break;
         }
         case WM_CHAR:
-            if (wp == VK_ESCAPE || wp == VK_RETURN || wp == 6 /* Ctrl+F */ || wp == 1 /* Ctrl+A */) {
+            if (wp == VK_ESCAPE || wp == VK_RETURN || wp == 1 /* Ctrl+A */) {
                 return 0;
             }
             break;
@@ -324,22 +332,14 @@ LRESULT CALLBACK ColorFacetElement::search_edit_subclass_proc(
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
-void ColorFacetElement::focus_search_bar() {
-    if (!m_search_edit) return;
-    if (!m_config.show_search_bar) {
-        m_config.show_search_bar = true;
-        layout_children();
-    }
-    SetFocus(m_search_edit);
-    SendMessageW(m_search_edit, EM_SETSEL, 0, -1);
-}
-
 void ColorFacetElement::clear_search_filter(bool refocus_pane) {
     bool had_text = !m_search_query.empty() || (m_search_edit && GetWindowTextLengthW(m_search_edit) > 0);
     if (had_text) {
         KillTimer(m_hwnd, kTimerSearch);
         if (m_search_edit) {
+            m_suppress_search_change = true;
             SetWindowTextW(m_search_edit, L"");
+            m_suppress_search_change = false;
         }
         m_search_query.clear();
         apply_search_filter(true);
@@ -348,6 +348,48 @@ void ColorFacetElement::clear_search_filter(bool refocus_pane) {
         size_t target = std::min(m_active_pane, m_panes.size() - 1);
         SetFocus(m_panes[target]->hwnd());
     }
+}
+
+void ColorFacetElement::focus_active_pane_for_nav() {
+    if (m_panes.empty()) return;
+    size_t target = std::min(m_active_pane, m_panes.size() - 1);
+    SetFocus(m_panes[target]->hwnd());
+    m_panes[target]->focus_first_item_if_unfocused();
+}
+
+bool ColorFacetElement::should_start_filter_on_char(wchar_t ch) const {
+    if (!m_search_edit) return false;
+    if (ch < 32 || ch == 127) return false;
+    if (ch == L' ' && GetFocus() != m_search_edit) return false;
+    bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+    if (ctrl && !alt) return false;
+    return true;
+}
+
+void ColorFacetElement::begin_filter_with_char(wchar_t ch, LPARAM lparam) {
+    if (!m_search_edit) return;
+    bool already_focused = (GetFocus() == m_search_edit);
+    if (!m_config.show_search_bar) {
+        m_config.show_search_bar = true;
+        layout_children();
+    }
+    if (!already_focused) {
+        SetFocus(m_search_edit);
+        SendMessageW(m_search_edit, EM_SETSEL, 0, -1);
+    }
+    SendMessageW(m_search_edit, WM_CHAR, static_cast<WPARAM>(ch), lparam ? lparam : 1);
+}
+
+void ColorFacetElement::sync_search_filter_from_edit(bool force) {
+    KillTimer(m_hwnd, kTimerSearch);
+    int len = m_search_edit ? GetWindowTextLengthW(m_search_edit) : 0;
+    std::wstring wq(len, L'\0');
+    if (len > 0) GetWindowTextW(m_search_edit, wq.data(), len + 1);
+    std::string next_query = wide_to_utf8(wq);
+    if (!force && next_query == m_search_query) return;
+    m_search_query = std::move(next_query);
+    apply_search_filter(true);
 }
 
 LRESULT CALLBACK ColorFacetElement::wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -485,14 +527,18 @@ LRESULT ColorFacetElement::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             int id = LOWORD(wp);
             int code = HIWORD(wp);
             if (id == kIdSearchEdit && code == EN_CHANGE) {
-                SetTimer(m_hwnd, kTimerSearch, 180, nullptr);
+                if (m_suppress_search_change) return 0;
+                MSG peek = {};
+                if (PeekMessageW(&peek, m_search_edit, WM_CHAR, WM_CHAR, PM_NOREMOVE)) {
+                    SetTimer(m_hwnd, kTimerSearch, 16, nullptr);
+                } else {
+                    sync_search_filter_from_edit(false);
+                }
                 return 0;
             }
             if (id == kIdClearBtn && code == BN_CLICKED) {
-                if (m_search_edit) {
-                    SetWindowTextW(m_search_edit, L"");
-                    SetFocus(m_search_edit);
-                }
+                clear_search_filter(false);
+                if (m_search_edit) SetFocus(m_search_edit);
                 return 0;
             }
             if (id == kIdDlStopBtn && code == BN_CLICKED) {
@@ -511,17 +557,20 @@ LRESULT ColorFacetElement::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             }
             break;
         }
+        case WM_CHAR: {
+            wchar_t ch = static_cast<wchar_t>(wp);
+            if (should_start_filter_on_char(ch)) {
+                begin_filter_with_char(ch, lp);
+                return 0;
+            }
+            break;
+        }
         case WM_APP_DOWNLOAD_PROGRESS:
             on_download_progress();
             return 0;
         case WM_TIMER: {
             if (wp == kTimerSearch) {
-                KillTimer(m_hwnd, kTimerSearch);
-                int len = m_search_edit ? GetWindowTextLengthW(m_search_edit) : 0;
-                std::wstring wq(len, L'\0');
-                if (len > 0) GetWindowTextW(m_search_edit, wq.data(), len + 1);
-                m_search_query = wide_to_utf8(wq);
-                apply_search_filter(true);
+                sync_search_filter_from_edit(false);
                 return 0;
             }
             if (wp == kTimerLibraryRefresh) {
@@ -661,8 +710,8 @@ void ColorFacetElement::rebuild_panes() {
         cbs.on_header_context_menu = [this](size_t idx, POINT pt) { on_pane_header_context_menu(idx, pt); };
         cbs.on_config_changed      = [this](size_t idx) { on_pane_config_changed(idx); };
         cbs.on_focus               = [this](size_t idx) { on_pane_focus(idx); };
-        cbs.on_focus_search        = [this]() { focus_search_bar(); };
         cbs.on_clear_search        = [this]() { clear_search_filter(false); };
+        cbs.on_type_to_filter      = [this](wchar_t ch, LPARAM lp) { begin_filter_with_char(ch, lp); };
 
         auto pane = std::make_unique<PaneView>(i, &m_config.panes[i], std::move(cbs));
         pane->create(m_hwnd);

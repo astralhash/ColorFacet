@@ -193,6 +193,45 @@ void PaneView::clear_selection() {
     invalidate();
 }
 
+void PaneView::focus_first_item_if_unfocused() {
+    if (m_groups.empty() || m_visual_rows.empty()) return;
+    if (has_explicit_selection()) {
+        if (m_focus_idx >= 0) ensure_visible(m_focus_idx);
+        invalidate();
+        return;
+    }
+    for (int r = 0; r < static_cast<int>(m_visual_rows.size()); ++r) {
+        const auto& row = m_visual_rows[r];
+        if (row.slots.empty()) continue;
+        if (row.kind != VisualRowKind::Items &&
+            row.kind != VisualRowKind::StackRow &&
+            row.kind != VisualRowKind::UnfoldItems) {
+            continue;
+        }
+        m_focus_row = r;
+        m_focus_col = 0;
+        if (row.kind == VisualRowKind::StackRow) {
+            select_section(row.slots[0], false, false);
+        } else {
+            int idx = row.slots[0];
+            std::fill(m_selected.begin(), m_selected.end(), false);
+            m_selected[idx] = true;
+            m_anchor_idx = m_focus_idx = idx;
+        }
+        LayoutMetrics lm = compute_layout();
+        if (row.y_top < m_scroll_y) {
+            scroll_to(row.y_top);
+        } else if (row.y_bottom > m_scroll_y + lm.content_h) {
+            scroll_to(row.y_bottom - lm.content_h);
+        }
+        invalidate();
+        if (m_callbacks.on_selection_changed) {
+            m_callbacks.on_selection_changed(m_pane_index, false);
+        }
+        return;
+    }
+}
+
 void PaneView::on_layout_changed() {
     rebuild_visual_rows();
     LayoutMetrics lm = compute_layout();
@@ -341,7 +380,7 @@ LRESULT PaneView::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             on_key_down(wp);
             return 0;
         case WM_CHAR:
-            on_char(static_cast<wchar_t>(wp));
+            on_char(static_cast<wchar_t>(wp), lp);
             return 0;
         case WM_SETFOCUS:
             if (m_callbacks.on_focus) m_callbacks.on_focus(m_pane_index);
@@ -2304,15 +2343,47 @@ void PaneView::on_vscroll(WPARAM wp) {
 }
 
 void PaneView::on_key_down(WPARAM vk) {
-    if (m_groups.empty() || m_visual_rows.empty()) return;
-    LayoutMetrics lm = compute_layout();
     bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
 
-    if (ctrl && vk == 'F') {
-        if (m_callbacks.on_focus_search) m_callbacks.on_focus_search();
-        return;
+    auto find_section_in_stack_rows = [&](int sidx, int& out_row, int& out_col) -> bool {
+        for (int r = 0; r < static_cast<int>(m_visual_rows.size()); ++r) {
+            const auto& row = m_visual_rows[r];
+            if (row.kind != VisualRowKind::StackRow) continue;
+            for (int c = 0; c < static_cast<int>(row.slots.size()); ++c) {
+                if (row.slots[c] == sidx) {
+                    out_row = r;
+                    out_col = c;
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    if (vk == VK_ESCAPE) {
+        if (!m_groups.empty() && !m_visual_rows.empty() &&
+            is_grouping_active() && m_config->group_style == GroupStyle::Stacks && !m_expanded_stacks.empty()) {
+            int parent_sec = -1;
+            if (m_focus_row >= 0 && m_focus_row < static_cast<int>(m_visual_rows.size()) &&
+                m_visual_rows[m_focus_row].kind == VisualRowKind::UnfoldItems) {
+                parent_sec = m_visual_rows[m_focus_row].section_idx;
+            }
+            m_expanded_stacks.clear();
+            on_layout_changed();
+            if (parent_sec >= 0) {
+                find_section_in_stack_rows(parent_sec, m_focus_row, m_focus_col);
+            }
+            return;
+        }
+        if (m_callbacks.on_clear_search) {
+            m_callbacks.on_clear_search();
+            return;
+        }
     }
+
+    if (m_groups.empty() || m_visual_rows.empty()) return;
+    LayoutMetrics lm = compute_layout();
 
     if (ctrl && vk == 'A') {
         std::fill(m_selected.begin(), m_selected.end(), true);
@@ -2332,41 +2403,6 @@ void PaneView::on_key_down(WPARAM vk) {
                 r.kind == VisualRowKind::StackRow ||
                 r.kind == VisualRowKind::UnfoldItems);
     };
-
-    auto find_section_in_stack_rows = [&](int sidx, int& out_row, int& out_col) -> bool {
-        for (int r = 0; r < static_cast<int>(m_visual_rows.size()); ++r) {
-            const auto& row = m_visual_rows[r];
-            if (row.kind != VisualRowKind::StackRow) continue;
-            for (int c = 0; c < static_cast<int>(row.slots.size()); ++c) {
-                if (row.slots[c] == sidx) {
-                    out_row = r;
-                    out_col = c;
-                    return true;
-                }
-            }
-        }
-        return false;
-    };
-
-    if (vk == VK_ESCAPE) {
-        if (is_grouping_active() && m_config->group_style == GroupStyle::Stacks && !m_expanded_stacks.empty()) {
-            int parent_sec = -1;
-            if (m_focus_row >= 0 && m_focus_row < static_cast<int>(m_visual_rows.size()) &&
-                m_visual_rows[m_focus_row].kind == VisualRowKind::UnfoldItems) {
-                parent_sec = m_visual_rows[m_focus_row].section_idx;
-            }
-            m_expanded_stacks.clear();
-            on_layout_changed();
-            if (parent_sec >= 0) {
-                find_section_in_stack_rows(parent_sec, m_focus_row, m_focus_col);
-            }
-            return;
-        }
-        if (m_callbacks.on_clear_search) {
-            m_callbacks.on_clear_search();
-            return;
-        }
-    }
 
     // Collect all navigable visual rows
     std::vector<int> nav_rows;
@@ -2524,39 +2560,13 @@ void PaneView::on_key_down(WPARAM vk) {
     if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index, false);
 }
 
-void PaneView::on_char(wchar_t ch) {
-    if (ch < 32 || m_groups.empty()) return;
-    if (ch == L' ' && is_grouping_active()) return; // Space toggles stack unfold / section collapse
-    ULONGLONG now = GetTickCount64();
-    if (now - m_typeahead_tick > 900) {
-        m_typeahead.clear();
-    }
-    m_typeahead_tick = now;
-    m_typeahead.push_back(towlower(ch));
-
-    int start = (m_groups[0].is_all_row && m_groups.size() > 1) ? 1 : 0;
-    for (int i = start; i < static_cast<int>(m_groups.size()); ++i) {
-        const std::wstring& name = m_groups[i].name;
-        if (name.size() >= m_typeahead.size()) {
-            bool match = true;
-            for (size_t k = 0; k < m_typeahead.size(); ++k) {
-                if (towlower(name[k]) != m_typeahead[k]) {
-                    match = false;
-                    break;
-                }
-            }
-            if (match) {
-                std::fill(m_selected.begin(), m_selected.end(), false);
-                m_selected[i] = true;
-                m_anchor_idx = m_focus_idx = i;
-                m_focus_row = -1;
-                m_focus_col = -1;
-                ensure_visible(i);
-                invalidate();
-                if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index, false);
-                break;
-            }
-        }
+void PaneView::on_char(wchar_t ch, LPARAM lparam) {
+    if (ch < 32 || ch == 127 || ch == L' ') return;
+    bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+    if (ctrl && !alt) return;
+    if (m_callbacks.on_type_to_filter) {
+        m_callbacks.on_type_to_filter(ch, lparam);
     }
 }
 

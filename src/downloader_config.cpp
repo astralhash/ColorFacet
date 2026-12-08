@@ -30,6 +30,9 @@ constexpr GUID g_cfg_start_play       = { 0x1a7e2c11, 0x4b90, 0x41a2, { 0x81, 0x
 constexpr GUID g_cfg_sel_playlist     = { 0x1a7e2c11, 0x4b90, 0x41a2, { 0x81, 0x10, 0x5c, 0x2a, 0x9e, 0x3b, 0x70, 0x27 } };
 constexpr GUID g_cfg_queue_playlist   = { 0x1a7e2c11, 0x4b90, 0x41a2, { 0x81, 0x10, 0x5c, 0x2a, 0x9e, 0x3b, 0x70, 0x28 } };
 
+// Search cfg_var GUIDs
+constexpr GUID g_cfg_search_enter_action = { 0x1a7e2c11, 0x4b90, 0x41a2, { 0x81, 0x10, 0x5c, 0x2a, 0x9e, 0x3b, 0x70, 0x30 } };
+
 cfg_bool   cfg_auto_download_album(g_cfg_auto_album, false);
 cfg_bool   cfg_auto_download_artist(g_cfg_auto_artist, false);
 cfg_bool   cfg_auto_save_to_folder(g_cfg_auto_save, true);
@@ -55,11 +58,15 @@ cfg_bool   cfg_start_play(g_cfg_start_play, true);
 cfg_string cfg_sel_playlist(g_cfg_sel_playlist, "ColorFacet Selection");
 cfg_string cfg_queue_playlist(g_cfg_queue_playlist, "ColorFacet Playback");
 
+cfg_int    cfg_search_enter_action(g_cfg_search_enter_action, static_cast<int>(SearchEnterAction::PlayImmediately));
+
 std::mutex g_settings_mutex;
 bool g_dl_cache_init = false;
 DownloaderSettings g_dl_cache;
 bool g_gen_cache_init = false;
 GeneralSettings g_gen_cache;
+bool g_search_cache_init = false;
+SearchSettings g_search_cache;
 
 std::string serialize_columns(const std::vector<GlobalColumnDef>& cols) {
     // Format: one line per column: name \t pattern \t subtitle \t art_type
@@ -151,6 +158,13 @@ GeneralSettings read_gen_from_cfg() {
     return s;
 }
 
+SearchSettings read_search_from_cfg() {
+    SearchSettings s;
+    int act = std::clamp<int>(static_cast<int>(cfg_search_enter_action.get()), 0, 1);
+    s.enter_action = static_cast<SearchEnterAction>(act);
+    return s;
+}
+
 } // namespace
 
 GeneralSettings get_default_general_settings() {
@@ -234,6 +248,27 @@ void set_downloader_settings(const DownloaderSettings& s) {
     std::lock_guard<std::mutex> lock(g_settings_mutex);
     g_dl_cache = read_dl_from_cfg();
     g_dl_cache_init = true;
+}
+
+SearchSettings get_default_search_settings() {
+    return SearchSettings{};
+}
+
+SearchSettings get_search_settings() {
+    std::lock_guard<std::mutex> lock(g_settings_mutex);
+    if (!g_search_cache_init) {
+        g_search_cache = read_search_from_cfg();
+        g_search_cache_init = true;
+    }
+    return g_search_cache;
+}
+
+void set_search_settings(const SearchSettings& s) {
+    cfg_search_enter_action = std::clamp<int>(static_cast<int>(s.enter_action), 0, 1);
+
+    std::lock_guard<std::mutex> lock(g_settings_mutex);
+    g_search_cache = read_search_from_cfg();
+    g_search_cache_init = true;
 }
 
 } // namespace colorfacet

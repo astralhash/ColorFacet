@@ -23,8 +23,8 @@ struct PaneCallbacks {
     std::function<void(size_t pane_idx, POINT screen_pt)> on_header_context_menu;
     std::function<void(size_t pane_idx)> on_config_changed;
     std::function<void(size_t pane_idx)> on_focus;
-    std::function<void()> on_focus_search;
     std::function<void()> on_clear_search;
+    std::function<void(wchar_t ch, LPARAM lparam)> on_type_to_filter;
 };
 
 class PaneView {
@@ -51,6 +51,7 @@ public:
     void get_selected_tracks(metadb_handle_list& out) const;
     bool has_explicit_selection() const;
     void clear_selection();
+    void focus_first_item_if_unfocused();
     void on_layout_changed();
     void rebuild_grouping();
     void expand_all_groups();
@@ -174,7 +175,7 @@ private:
     void on_mouse_wheel(short delta, WPARAM keys);
     void on_vscroll(WPARAM wp);
     void on_key_down(WPARAM vk);
-    void on_char(wchar_t ch);
+    void on_char(wchar_t ch, LPARAM lparam);
     void cancel_pending_drag(bool sync_deferred_notify);
     void begin_ole_drag();
 
@@ -217,10 +218,6 @@ private:
 
     static constexpr UINT_PTR kTimerArtRepaint = 10;
     bool m_art_repaint_scheduled = false;
-
-    // Type-ahead search buffer
-    std::wstring m_typeahead;
-    ULONGLONG m_typeahead_tick = 0;
 
     // Direct2D / DirectWrite resources
     ComPtr<ID2D1HwndRenderTarget> m_rt;
