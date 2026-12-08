@@ -203,6 +203,8 @@ enum GenCtrlId : int {
     kGenBtnDelete,
     kGenComboDbl,
     kGenComboMid,
+    kGenEditSelPl,
+    kGenEditQueuePl,
     kGenChkSendSel,
     kGenChkStartPlay,
     kGenBtnOpenFacet,
@@ -213,6 +215,8 @@ bool general_equal(const GeneralSettings& a, const GeneralSettings& b) {
         a.middle_click_action != b.middle_click_action ||
         a.send_selection_to_playlist != b.send_selection_to_playlist ||
         a.start_playback_on_send != b.start_playback_on_send ||
+        a.selection_playlist_name != b.selection_playlist_name ||
+        a.queue_playlist_name != b.queue_playlist_name ||
         a.columns.size() != b.columns.size()) return false;
     for (size_t i = 0; i < a.columns.size(); ++i) {
         if (a.columns[i].name != b.columns[i].name ||
@@ -235,6 +239,7 @@ public:
         if (m_font) DeleteObject(m_font);
         if (m_font_bold) DeleteObject(m_font_bold);
         if (m_bg_brush) DeleteObject(m_bg_brush);
+        if (m_edit_brush) DeleteObject(m_edit_brush);
     }
 
     t_uint32 get_state() override {
@@ -292,13 +297,16 @@ private:
         if (m_is_dark) {
             m_bg_col = RGB(32, 32, 32);
             m_list_bg_col = RGB(24, 24, 24);
+            m_edit_bg_col = RGB(45, 45, 45);
             m_text_col = RGB(240, 240, 240);
         } else {
             m_bg_col = GetSysColor(COLOR_WINDOW);
             m_list_bg_col = GetSysColor(COLOR_WINDOW);
+            m_edit_bg_col = GetSysColor(COLOR_WINDOW);
             m_text_col = GetSysColor(COLOR_WINDOWTEXT);
         }
         m_bg_brush = CreateSolidBrush(m_bg_col);
+        m_edit_brush = CreateSolidBrush(m_edit_bg_col);
 
         m_font = CreateFontW(-MulDiv(9, static_cast<int>(m_dpi), 72), 0, 0, 0, FW_NORMAL,
             FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
@@ -318,7 +326,7 @@ private:
                 S(x), S(y), S(w), S(h), m_hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                 core_api::get_my_instance(), nullptr);
             SendMessageW(hw, WM_SETFONT, reinterpret_cast<WPARAM>(bold ? m_font_bold : m_font), FALSE);
-            if (m_is_dark) SetWindowTheme(hw, wcscmp(cls, L"COMBOBOX") == 0 ? L"DarkMode_CFD" : L"DarkMode_Explorer", nullptr);
+            if (m_is_dark) SetWindowTheme(hw, (wcscmp(cls, L"COMBOBOX") == 0 || wcscmp(cls, L"EDIT") == 0) ? L"DarkMode_CFD" : L"DarkMode_Explorer", nullptr);
             return hw;
         };
 
@@ -334,7 +342,7 @@ private:
         y += 30;
 
         m_list_cols = mk(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP,
-            0, x, y, w, 195, kGenListCols);
+            0, x, y, w, 155, kGenListCols);
         ListView_SetExtendedListViewStyle(m_list_cols, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
         ListView_SetBkColor(m_list_cols, m_list_bg_col);
         ListView_SetTextBkColor(m_list_cols, m_list_bg_col);
@@ -345,36 +353,46 @@ private:
             ListView_InsertColumn(m_list_cols, 0, &c1);
             ListView_InsertColumn(m_list_cols, 1, &c2);
         }
-        y += 208;
+        y += 167;
 
         // --- Actions section ---
         mk(L"STATIC", L"Actions", 0, 0, x, y, w, 20, 0, true);
-        y += 24;
-        mk(L"STATIC", L"Double-click action:", 0, 0, x + 4, y + 4, 130, 18, 0);
-        m_combo_dbl = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, x + 140, y, 260, 140, kGenComboDbl);
-        SendMessageW(m_combo_dbl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Send to Library Selection & Play (default)"));
+        y += 22;
+        mk(L"STATIC", L"Double-click / Enter:", 0, 0, x + 4, y + 4, 130, 18, 0);
+        m_combo_dbl = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, x + 140, y, 290, 180, kGenComboDbl);
+        SendMessageW(m_combo_dbl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Send to ColorFacet Playback & Play (default)"));
         SendMessageW(m_combo_dbl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Send to Current Playlist"));
         SendMessageW(m_combo_dbl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Add to Current Playlist"));
         SendMessageW(m_combo_dbl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Send to New Playlist"));
-        y += 30;
+        SendMessageW(m_combo_dbl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Add to ColorFacet Playback"));
+        SendMessageW(m_combo_dbl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Send to ColorFacet Selection & Play"));
+        y += 28;
 
         mk(L"STATIC", L"Middle button action:", 0, 0, x + 4, y + 4, 130, 18, 0);
-        m_combo_mid = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, x + 140, y, 260, 140, kGenComboMid);
+        m_combo_mid = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, x + 140, y, 290, 180, kGenComboMid);
         SendMessageW(m_combo_mid, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Add to Playback Queue (default)"));
         SendMessageW(m_combo_mid, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Add to Current Playlist"));
         SendMessageW(m_combo_mid, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Send to Current Playlist"));
         SendMessageW(m_combo_mid, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"None"));
-        y += 36;
+        SendMessageW(m_combo_mid, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Add to ColorFacet Playback"));
+        SendMessageW(m_combo_mid, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Send to ColorFacet Playback"));
+        y += 33;
 
         // --- Playlist interaction ---
         mk(L"STATIC", L"Playlist interaction", 0, 0, x, y, w, 20, 0, true);
-        y += 24;
-        m_chk_send_sel = mk(L"BUTTON", L"Send selection to \"Library Viewer Selection\" playlist",
+        y += 22;
+        mk(L"STATIC", L"Selection playlist:", 0, 0, x + 4, y + 3, 130, 18, 0);
+        m_edit_sel_pl = mk(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, x + 140, y, 290, 22, kGenEditSelPl);
+        y += 26;
+        mk(L"STATIC", L"Playback playlist:", 0, 0, x + 4, y + 3, 130, 18, 0);
+        m_edit_queue_pl = mk(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, x + 140, y, 290, 22, kGenEditQueuePl);
+        y += 28;
+        m_chk_send_sel = mk(L"BUTTON", L"Send selection to selection playlist",
             BS_AUTOCHECKBOX | WS_TABSTOP, 0, x + 4, y, w - 8, 20, kGenChkSendSel);
         y += 22;
-        m_chk_start_play = mk(L"BUTTON", L"Start playback when sending selection to playlist (double-click)",
+        m_chk_start_play = mk(L"BUTTON", L"Start playback when sending to playlist (double-click / Enter)",
             BS_AUTOCHECKBOX | WS_TABSTOP, 0, x + 4, y, w - 8, 20, kGenChkStartPlay);
-        y += 30;
+        y += 26;
 
         mk(L"BUTTON", L"Open ColorFacet", BS_PUSHBUTTON | WS_TABSTOP, 0, x + 4, y, 130, 26, kGenBtnOpenFacet);
 
@@ -403,6 +421,8 @@ private:
         SendMessageW(m_combo_mid, CB_SETCURSEL, static_cast<WPARAM>(s.middle_click_action), 0);
         SendMessageW(m_chk_send_sel, BM_SETCHECK, s.send_selection_to_playlist ? BST_CHECKED : BST_UNCHECKED, 0);
         SendMessageW(m_chk_start_play, BM_SETCHECK, s.start_playback_on_send ? BST_CHECKED : BST_UNCHECKED, 0);
+        SetWindowTextW(m_edit_sel_pl, utf8_to_wide(s.selection_playlist_name).c_str());
+        SetWindowTextW(m_edit_queue_pl, utf8_to_wide(s.queue_playlist_name).c_str());
         m_populating = false;
     }
 
@@ -411,10 +431,21 @@ private:
         s.columns = m_columns;
         int d = static_cast<int>(SendMessageW(m_combo_dbl, CB_GETCURSEL, 0, 0));
         int m = static_cast<int>(SendMessageW(m_combo_mid, CB_GETCURSEL, 0, 0));
-        s.double_click_action = static_cast<DoubleClickAction>(std::clamp(d, 0, 3));
-        s.middle_click_action = static_cast<MiddleClickAction>(std::clamp(m, 0, 3));
+        s.double_click_action = static_cast<DoubleClickAction>(std::clamp(d, 0, 5));
+        s.middle_click_action = static_cast<MiddleClickAction>(std::clamp(m, 0, 5));
         s.send_selection_to_playlist = (SendMessageW(m_chk_send_sel, BM_GETCHECK, 0, 0) == BST_CHECKED);
         s.start_playback_on_send = (SendMessageW(m_chk_start_play, BM_GETCHECK, 0, 0) == BST_CHECKED);
+        auto rd = [](HWND h) -> std::string {
+            int n = GetWindowTextLengthW(h);
+            if (n <= 0) return {};
+            std::wstring ws(n, L'\0');
+            GetWindowTextW(h, ws.data(), n + 1);
+            return wide_to_utf8(ws);
+        };
+        s.selection_playlist_name = rd(m_edit_sel_pl);
+        if (s.selection_playlist_name.empty()) s.selection_playlist_name = "ColorFacet Selection";
+        s.queue_playlist_name = rd(m_edit_queue_pl);
+        if (s.queue_playlist_name.empty()) s.queue_playlist_name = "ColorFacet Playback";
         return s;
     }
 
@@ -431,6 +462,12 @@ private:
                 SetTextColor(hdc, m_text_col);
                 SetBkColor(hdc, m_bg_col);
                 return reinterpret_cast<LRESULT>(m_bg_brush);
+            }
+            case WM_CTLCOLOREDIT: {
+                HDC hdc = reinterpret_cast<HDC>(wp);
+                SetTextColor(hdc, m_text_col);
+                SetBkColor(hdc, m_edit_bg_col);
+                return reinterpret_cast<LRESULT>(m_edit_brush);
             }
             case WM_NOTIFY: {
                 auto* hdr = reinterpret_cast<NMHDR*>(lp);
@@ -481,7 +518,7 @@ private:
                     } catch (...) {}
                     return 0;
                 }
-                if (code == BN_CLICKED || code == CBN_SELCHANGE) {
+                if (code == BN_CLICKED || code == CBN_SELCHANGE || code == EN_CHANGE) {
                     if (m_callback.is_valid()) m_callback->on_state_changed();
                 }
                 return 0;
@@ -497,8 +534,10 @@ private:
     bool m_populating = false;
     COLORREF m_bg_col = RGB(255, 255, 255);
     COLORREF m_list_bg_col = RGB(255, 255, 255);
+    COLORREF m_edit_bg_col = RGB(255, 255, 255);
     COLORREF m_text_col = RGB(0, 0, 0);
     HBRUSH m_bg_brush = nullptr;
+    HBRUSH m_edit_brush = nullptr;
     HFONT m_font = nullptr;
     HFONT m_font_bold = nullptr;
 
@@ -506,6 +545,8 @@ private:
     HWND m_list_cols = nullptr;
     HWND m_combo_dbl = nullptr;
     HWND m_combo_mid = nullptr;
+    HWND m_edit_sel_pl = nullptr;
+    HWND m_edit_queue_pl = nullptr;
     HWND m_chk_send_sel = nullptr;
     HWND m_chk_start_play = nullptr;
 };

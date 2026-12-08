@@ -57,10 +57,12 @@ enum class SelectionAction : uint32_t {
 };
 
 enum class DoubleClickAction : uint32_t {
-    SendAndPlay = 0,
+    SendAndPlay = 0,               // Send to "ColorFacet Playback" (& Play)
     SendToCurrentPlaylist = 1,
     AddToCurrentPlaylist = 2,
     SendToNewPlaylistAndPlay = 3,
+    AddToLibraryQueue = 4,         // Add to "ColorFacet Playback"
+    SendToLibrarySelection = 5,    // Send to "ColorFacet Selection" (& Play)
 };
 
 inline GUID art_type_to_guid(ArtType t) {
@@ -119,7 +121,7 @@ struct ElementConfig {
     bool show_search_bar = true;
     SelectionAction selection_action = SelectionAction::SendToLibraryPlaylist;
     DoubleClickAction double_click_action = DoubleClickAction::SendAndPlay;
-    std::string target_playlist_name = "Library Viewer Selection";
+    std::string target_playlist_name = "ColorFacet Selection";
 
     static ElementConfig make_default() {
         ElementConfig cfg;

@@ -27,6 +27,8 @@ constexpr GUID g_cfg_dbl_action       = { 0x1a7e2c11, 0x4b90, 0x41a2, { 0x81, 0x
 constexpr GUID g_cfg_mid_action       = { 0x1a7e2c11, 0x4b90, 0x41a2, { 0x81, 0x10, 0x5c, 0x2a, 0x9e, 0x3b, 0x70, 0x22 } };
 constexpr GUID g_cfg_send_sel         = { 0x1a7e2c11, 0x4b90, 0x41a2, { 0x81, 0x10, 0x5c, 0x2a, 0x9e, 0x3b, 0x70, 0x23 } };
 constexpr GUID g_cfg_start_play       = { 0x1a7e2c11, 0x4b90, 0x41a2, { 0x81, 0x10, 0x5c, 0x2a, 0x9e, 0x3b, 0x70, 0x24 } };
+constexpr GUID g_cfg_sel_playlist     = { 0x1a7e2c11, 0x4b90, 0x41a2, { 0x81, 0x10, 0x5c, 0x2a, 0x9e, 0x3b, 0x70, 0x27 } };
+constexpr GUID g_cfg_queue_playlist   = { 0x1a7e2c11, 0x4b90, 0x41a2, { 0x81, 0x10, 0x5c, 0x2a, 0x9e, 0x3b, 0x70, 0x28 } };
 
 cfg_bool   cfg_auto_download_album(g_cfg_auto_album, false);
 cfg_bool   cfg_auto_download_artist(g_cfg_auto_artist, false);
@@ -50,6 +52,8 @@ cfg_int    cfg_dbl_action(g_cfg_dbl_action, static_cast<int>(DoubleClickAction::
 cfg_int    cfg_mid_action(g_cfg_mid_action, static_cast<int>(MiddleClickAction::AddToQueue));
 cfg_bool   cfg_send_sel(g_cfg_send_sel, true);
 cfg_bool   cfg_start_play(g_cfg_start_play, true);
+cfg_string cfg_sel_playlist(g_cfg_sel_playlist, "ColorFacet Selection");
+cfg_string cfg_queue_playlist(g_cfg_queue_playlist, "ColorFacet Playback");
 
 std::mutex g_settings_mutex;
 bool g_dl_cache_init = false;
@@ -136,10 +140,14 @@ GeneralSettings read_gen_from_cfg() {
         auto parsed = deserialize_columns(raw_cols);
         if (!parsed.empty()) s.columns = std::move(parsed);
     }
-    s.double_click_action = static_cast<DoubleClickAction>(std::clamp<int>(static_cast<int>(cfg_dbl_action.get()), 0, 3));
-    s.middle_click_action = static_cast<MiddleClickAction>(std::clamp<int>(static_cast<int>(cfg_mid_action.get()), 0, 3));
+    s.double_click_action = static_cast<DoubleClickAction>(std::clamp<int>(static_cast<int>(cfg_dbl_action.get()), 0, 5));
+    s.middle_click_action = static_cast<MiddleClickAction>(std::clamp<int>(static_cast<int>(cfg_mid_action.get()), 0, 5));
     s.send_selection_to_playlist = cfg_send_sel.get();
     s.start_playback_on_send = cfg_start_play.get();
+    s.selection_playlist_name = cfg_sel_playlist.get().c_str();
+    if (s.selection_playlist_name.empty()) s.selection_playlist_name = "ColorFacet Selection";
+    s.queue_playlist_name = cfg_queue_playlist.get().c_str();
+    if (s.queue_playlist_name.empty()) s.queue_playlist_name = "ColorFacet Playback";
     return s;
 }
 
@@ -163,6 +171,8 @@ GeneralSettings get_default_general_settings() {
     s.middle_click_action = MiddleClickAction::AddToQueue;
     s.send_selection_to_playlist = true;
     s.start_playback_on_send = true;
+    s.selection_playlist_name = "ColorFacet Selection";
+    s.queue_playlist_name = "ColorFacet Playback";
     return s;
 }
 
@@ -182,6 +192,8 @@ void set_general_settings(const GeneralSettings& s) {
     cfg_mid_action = static_cast<int>(s.middle_click_action);
     cfg_send_sel = s.send_selection_to_playlist;
     cfg_start_play = s.start_playback_on_send;
+    cfg_sel_playlist = s.selection_playlist_name.empty() ? "ColorFacet Selection" : s.selection_playlist_name.c_str();
+    cfg_queue_playlist = s.queue_playlist_name.empty() ? "ColorFacet Playback" : s.queue_playlist_name.c_str();
 
     std::lock_guard<std::mutex> lock(g_settings_mutex);
     g_gen_cache = read_gen_from_cfg();

@@ -21,6 +21,8 @@ enum class MiddleClickAction : uint32_t {
     AddToCurrentPlaylist = 1,
     SendToCurrentPlaylist = 2,
     None = 3,
+    AddToLibraryQueue = 4,
+    SendToLibraryQueue = 5,
 };
 
 struct GlobalColumnDef {
@@ -36,6 +38,8 @@ struct GeneralSettings {
     MiddleClickAction middle_click_action = MiddleClickAction::AddToQueue;
     bool send_selection_to_playlist = true;
     bool start_playback_on_send = true;
+    std::string selection_playlist_name = "ColorFacet Selection";
+    std::string queue_playlist_name = "ColorFacet Playback";
 };
 
 struct DownloaderSettings {

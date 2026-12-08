@@ -873,8 +873,9 @@ void ColorFacetElement::on_pane_selection_changed(size_t pane_idx, bool suppress
 
         GeneralSettings gs = get_general_settings();
         if (gs.send_selection_to_playlist && m_config.selection_action == SelectionAction::SendToLibraryPlaylist) {
+            const char* sel_pl = gs.selection_playlist_name.empty() ? "ColorFacet Selection" : gs.selection_playlist_name.c_str();
             HWND prev_focus = GetFocus();
-            send_tracks_to_playlist(selected, m_config.target_playlist_name.c_str(), true, false);
+            send_tracks_to_playlist(selected, sel_pl, true, true, false);
             if (prev_focus && IsWindow(prev_focus) && GetFocus() != prev_focus) {
                 SetFocus(prev_focus);
             }
@@ -890,10 +891,18 @@ void ColorFacetElement::on_pane_double_click(size_t pane_idx) {
     GeneralSettings gs = get_general_settings();
     DoubleClickAction act = gs.double_click_action;
     bool play = gs.start_playback_on_send;
+    const char* sel_pl = gs.selection_playlist_name.empty() ? "ColorFacet Selection" : gs.selection_playlist_name.c_str();
+    const char* queue_pl = gs.queue_playlist_name.empty() ? "ColorFacet Playback" : gs.queue_playlist_name.c_str();
 
     switch (act) {
         case DoubleClickAction::SendAndPlay:
-            send_tracks_to_playlist(selected, m_config.target_playlist_name.c_str(), true, play);
+            send_tracks_to_playlist(selected, queue_pl, true, true, play);
+            break;
+        case DoubleClickAction::AddToLibraryQueue:
+            send_tracks_to_playlist(selected, queue_pl, false, false, false);
+            break;
+        case DoubleClickAction::SendToLibrarySelection:
+            send_tracks_to_playlist(selected, sel_pl, true, true, play);
             break;
         case DoubleClickAction::SendToCurrentPlaylist:
             send_tracks_to_active_playlist(selected, true, play);
@@ -929,6 +938,7 @@ void ColorFacetElement::on_pane_middle_click(size_t pane_idx) {
     m_panes[pane_idx]->get_selected_tracks(selected);
     if (selected.get_count() == 0) return;
     GeneralSettings gs = get_general_settings();
+    const char* queue_pl = gs.queue_playlist_name.empty() ? "ColorFacet Playback" : gs.queue_playlist_name.c_str();
     switch (gs.middle_click_action) {
         case MiddleClickAction::AddToQueue:
             add_tracks_to_queue(selected);
@@ -938,6 +948,12 @@ void ColorFacetElement::on_pane_middle_click(size_t pane_idx) {
             break;
         case MiddleClickAction::SendToCurrentPlaylist:
             send_tracks_to_active_playlist(selected, true, gs.start_playback_on_send);
+            break;
+        case MiddleClickAction::AddToLibraryQueue:
+            send_tracks_to_playlist(selected, queue_pl, false, false, false);
+            break;
+        case MiddleClickAction::SendToLibraryQueue:
+            send_tracks_to_playlist(selected, queue_pl, true, true, gs.start_playback_on_send);
             break;
         case MiddleClickAction::None:
             break;
@@ -967,11 +983,17 @@ void ColorFacetElement::update_ui_selection(const metadb_handle_list& tracks) {
     }
 }
 
-void ColorFacetElement::send_tracks_to_playlist(const metadb_handle_list& tracks, const char* playlist_name, bool activate, bool play) {
+void ColorFacetElement::send_tracks_to_playlist(
+    const metadb_handle_list& tracks, const char* playlist_name, bool replace, bool activate, bool play)
+{
+    if (!playlist_name || !*playlist_name) return;
     auto pm = playlist_manager::get();
     t_size idx = pm->find_or_create_playlist_unlocked(playlist_name, strlen(playlist_name));
     if (idx == ~t_size(0)) return;
-    pm->playlist_clear(idx);
+    if (replace) {
+        pm->playlist_clear(idx);
+    }
+    t_size first_new = pm->playlist_get_item_count(idx);
     if (tracks.get_count() > 0) {
         pm->playlist_add_items(idx, tracks, pfc::bit_array_false());
     }
@@ -979,7 +1001,7 @@ void ColorFacetElement::send_tracks_to_playlist(const metadb_handle_list& tracks
         pm->set_active_playlist(idx);
     }
     if (play && tracks.get_count() > 0) {
-        pm->playlist_execute_default_action(idx, 0);
+        pm->playlist_execute_default_action(idx, replace ? 0 : first_new);
     }
 }
 
@@ -1016,6 +1038,7 @@ void ColorFacetElement::on_pane_item_context_menu(size_t pane_idx, POINT screen_
 
     enum {
         kCmdPlay = 1,
+        kCmdAddLibraryQueue,
         kCmdSendCurrent,
         kCmdAddCurrent,
         kCmdSendNew,
@@ -1025,8 +1048,16 @@ void ColorFacetElement::on_pane_item_context_menu(size_t pane_idx, POINT screen_
         kCmdCtxMax = 10000
     };
 
+    GeneralSettings gs = get_general_settings();
+    const char* queue_pl = gs.queue_playlist_name.empty() ? "ColorFacet Playback" : gs.queue_playlist_name.c_str();
+    std::wstring wqueue = utf8_to_wide(queue_pl);
+    std::wstring play_label = L"Play (Send to \"" + wqueue + L"\")";
+    std::wstring add_queue_label = L"Add to \"" + wqueue + L"\"";
+
     HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, kCmdPlay, L"Play");
+    AppendMenuW(menu, MF_STRING, kCmdPlay, play_label.c_str());
+    AppendMenuW(menu, MF_STRING, kCmdAddLibraryQueue, add_queue_label.c_str());
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kCmdSendCurrent, L"Send to Current Playlist");
     AppendMenuW(menu, MF_STRING, kCmdAddCurrent, L"Add to Current Playlist");
     AppendMenuW(menu, MF_STRING, kCmdSendNew, L"Send to New Playlist");
@@ -1045,7 +1076,9 @@ void ColorFacetElement::on_pane_item_context_menu(size_t pane_idx, POINT screen_
     DestroyMenu(menu);
 
     if (cmd == kCmdPlay) {
-        send_tracks_to_playlist(selected, m_config.target_playlist_name.c_str(), true, true);
+        send_tracks_to_playlist(selected, queue_pl, true, true, true);
+    } else if (cmd == kCmdAddLibraryQueue) {
+        send_tracks_to_playlist(selected, queue_pl, false, false, false);
     } else if (cmd == kCmdSendCurrent) {
         send_tracks_to_active_playlist(selected, true, false);
     } else if (cmd == kCmdAddCurrent) {
@@ -1089,7 +1122,8 @@ void ColorFacetElement::on_pane_item_context_menu(size_t pane_idx, POINT screen_
 void ColorFacetElement::on_pane_header_context_menu(size_t pane_idx, POINT screen_pt) {
     if (pane_idx >= m_config.panes.size()) return;
     PaneConfig& pc = m_config.panes[pane_idx];
-    const auto presets = get_general_settings().columns;
+    GeneralSettings gs = get_general_settings();
+    const auto& presets = gs.columns;
     const auto& group_presets = get_group_presets();
 
     enum {
@@ -1136,6 +1170,8 @@ void ColorFacetElement::on_pane_header_context_menu(size_t pane_idx, POINT scree
         kSelSendPlaylist = 260,
         kSelNone,
         kDblSendPlay = 270,
+        kDblAddLibQueue,
+        kDblSendLibSel,
         kDblSendCurrent,
         kDblAddCurrent,
         kDblSendNewPlay,
@@ -1237,21 +1273,33 @@ void ColorFacetElement::on_pane_header_context_menu(size_t pane_idx, POINT scree
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (m_config.show_search_bar ? MF_CHECKED : 0), kToggleSearchBar, L"Show Filter Bar");
 
+    std::wstring wsel_pl = utf8_to_wide(gs.selection_playlist_name.empty() ? "ColorFacet Selection" : gs.selection_playlist_name);
+    std::wstring wqueue_pl = utf8_to_wide(gs.queue_playlist_name.empty() ? "ColorFacet Playback" : gs.queue_playlist_name);
+
     HMENU sel_menu = CreatePopupMenu();
+    std::wstring sel_pl_label = L"Send to \"" + wsel_pl + L"\" Playlist";
     AppendMenuW(sel_menu, MF_STRING | (m_config.selection_action == SelectionAction::SendToLibraryPlaylist ? MF_CHECKED : 0),
-        kSelSendPlaylist, L"Send to \"Library Viewer Selection\" Playlist");
+        kSelSendPlaylist, sel_pl_label.c_str());
     AppendMenuW(sel_menu, MF_STRING | (m_config.selection_action == SelectionAction::None ? MF_CHECKED : 0),
         kSelNone, L"None (Selection Only)");
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sel_menu), L"Selection Action");
 
     HMENU dbl_menu = CreatePopupMenu();
-    AppendMenuW(dbl_menu, MF_STRING | (m_config.double_click_action == DoubleClickAction::SendAndPlay ? MF_CHECKED : 0),
-        kDblSendPlay, L"Send to Library Selection && Play");
-    AppendMenuW(dbl_menu, MF_STRING | (m_config.double_click_action == DoubleClickAction::SendToCurrentPlaylist ? MF_CHECKED : 0),
+    std::wstring dbl_send_queue_label = L"Send to \"" + wqueue_pl + L"\" && Play";
+    std::wstring dbl_add_queue_label = L"Add to \"" + wqueue_pl + L"\"";
+    std::wstring dbl_send_sel_label = L"Send to \"" + wsel_pl + L"\" && Play";
+    AppendMenuW(dbl_menu, MF_STRING | (gs.double_click_action == DoubleClickAction::SendAndPlay ? MF_CHECKED : 0),
+        kDblSendPlay, dbl_send_queue_label.c_str());
+    AppendMenuW(dbl_menu, MF_STRING | (gs.double_click_action == DoubleClickAction::AddToLibraryQueue ? MF_CHECKED : 0),
+        kDblAddLibQueue, dbl_add_queue_label.c_str());
+    AppendMenuW(dbl_menu, MF_STRING | (gs.double_click_action == DoubleClickAction::SendToLibrarySelection ? MF_CHECKED : 0),
+        kDblSendLibSel, dbl_send_sel_label.c_str());
+    AppendMenuW(dbl_menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(dbl_menu, MF_STRING | (gs.double_click_action == DoubleClickAction::SendToCurrentPlaylist ? MF_CHECKED : 0),
         kDblSendCurrent, L"Send to Current Playlist && Play");
-    AppendMenuW(dbl_menu, MF_STRING | (m_config.double_click_action == DoubleClickAction::AddToCurrentPlaylist ? MF_CHECKED : 0),
+    AppendMenuW(dbl_menu, MF_STRING | (gs.double_click_action == DoubleClickAction::AddToCurrentPlaylist ? MF_CHECKED : 0),
         kDblAddCurrent, L"Add to Current Playlist");
-    AppendMenuW(dbl_menu, MF_STRING | (m_config.double_click_action == DoubleClickAction::SendToNewPlaylistAndPlay ? MF_CHECKED : 0),
+    AppendMenuW(dbl_menu, MF_STRING | (gs.double_click_action == DoubleClickAction::SendToNewPlaylistAndPlay ? MF_CHECKED : 0),
         kDblSendNewPlay, L"Send to New Playlist && Play");
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(dbl_menu), L"Double-Click Action");
 
@@ -1380,10 +1428,12 @@ void ColorFacetElement::on_pane_header_context_menu(size_t pane_idx, POINT scree
             break;
         case kSelSendPlaylist: m_config.selection_action = SelectionAction::SendToLibraryPlaylist; break;
         case kSelNone:         m_config.selection_action = SelectionAction::None; break;
-        case kDblSendPlay:     m_config.double_click_action = DoubleClickAction::SendAndPlay; break;
-        case kDblSendCurrent:  m_config.double_click_action = DoubleClickAction::SendToCurrentPlaylist; break;
-        case kDblAddCurrent:   m_config.double_click_action = DoubleClickAction::AddToCurrentPlaylist; break;
-        case kDblSendNewPlay:  m_config.double_click_action = DoubleClickAction::SendToNewPlaylistAndPlay; break;
+        case kDblSendPlay:     m_config.double_click_action = gs.double_click_action = DoubleClickAction::SendAndPlay; set_general_settings(gs); break;
+        case kDblAddLibQueue:  m_config.double_click_action = gs.double_click_action = DoubleClickAction::AddToLibraryQueue; set_general_settings(gs); break;
+        case kDblSendLibSel:   m_config.double_click_action = gs.double_click_action = DoubleClickAction::SendToLibrarySelection; set_general_settings(gs); break;
+        case kDblSendCurrent:  m_config.double_click_action = gs.double_click_action = DoubleClickAction::SendToCurrentPlaylist; set_general_settings(gs); break;
+        case kDblAddCurrent:   m_config.double_click_action = gs.double_click_action = DoubleClickAction::AddToCurrentPlaylist; set_general_settings(gs); break;
+        case kDblSendNewPlay:  m_config.double_click_action = gs.double_click_action = DoubleClickAction::SendToNewPlaylistAndPlay; set_general_settings(gs); break;
         case kDownloadPaneArt: {
             const auto& groups = m_panes[pane_idx]->groups();
             ArtType at = pc.art_type;

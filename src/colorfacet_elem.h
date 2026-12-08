@@ -63,7 +63,7 @@ private:
     void on_pane_config_changed(size_t pane_idx);
     void on_pane_focus(size_t pane_idx);
 
-    void send_tracks_to_playlist(const metadb_handle_list& tracks, const char* playlist_name, bool activate, bool play);
+    void send_tracks_to_playlist(const metadb_handle_list& tracks, const char* playlist_name, bool replace, bool activate, bool play);
     void send_tracks_to_active_playlist(const metadb_handle_list& tracks, bool replace, bool play);
     void add_tracks_to_queue(const metadb_handle_list& tracks);
     void update_ui_selection(const metadb_handle_list& tracks);
