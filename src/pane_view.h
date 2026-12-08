@@ -192,6 +192,8 @@ private:
 
     int m_anchor_idx = -1;
     int m_focus_idx = -1;
+    int m_focus_row = -1;
+    int m_focus_col = -1;
     int m_hover_idx = -1;
     HitResult m_hover_hit;
     bool m_tracking_mouse = false;

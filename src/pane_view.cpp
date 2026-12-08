@@ -100,6 +100,8 @@ void PaneView::set_groups(std::vector<FacetGroup>&& groups, bool preserve_select
     m_hover_hit = {};
     m_anchor_idx = -1;
     m_focus_idx = -1;
+    m_focus_row = -1;
+    m_focus_col = -1;
 
     if (preserve_selection && (!prev_selected_names.empty() || prev_all_selected)) {
         for (size_t i = 0; i < m_groups.size(); ++i) {
@@ -140,6 +142,8 @@ void PaneView::clear_selection() {
     std::fill(m_selected.begin(), m_selected.end(), false);
     m_anchor_idx = -1;
     m_focus_idx = -1;
+    m_focus_row = -1;
+    m_focus_col = -1;
     invalidate();
 }
 
@@ -457,6 +461,8 @@ void PaneView::toggle_stack_unfold(int section_idx) {
     if (m_expanded_stacks.count(sec.key)) {
         m_expanded_stacks.erase(sec.key);
     } else {
+        // Auto-close any other unfolded stack so only one stack is unfolded at a time
+        m_expanded_stacks.clear();
         m_expanded_stacks.insert(sec.key);
         expanding = true;
     }
@@ -1835,8 +1841,12 @@ void PaneView::on_lbutton_down(int x, int y, WPARAM keys) {
     }
 
     if (hr.kind == HitKind::StackBadge) {
-        toggle_stack_unfold(hr.section_idx);
-        return;
+        if (m_config && m_config->view_mode == ViewMode::Text) {
+            toggle_stack_unfold(hr.section_idx);
+            return;
+        }
+        // In album art views, single-clicking anywhere on a stack only selects it (Space unfolds)
+        hr.kind = HitKind::StackTile;
     }
 
     bool ctrl = (keys & MK_CONTROL) != 0;
@@ -1851,11 +1861,9 @@ void PaneView::on_lbutton_down(int x, int y, WPARAM keys) {
 
     if (hr.kind == HitKind::StackTile) {
         select_section(hr.section_idx, ctrl, shift);
-        if (!ctrl && !shift) {
-            toggle_stack_unfold(hr.section_idx);
-        } else {
-            invalidate();
-        }
+        m_focus_row = hr.row_idx;
+        m_focus_col = hr.col_idx;
+        invalidate();
         if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
         return;
     }
@@ -1879,6 +1887,8 @@ void PaneView::on_lbutton_down(int x, int y, WPARAM keys) {
         m_anchor_idx = idx;
         m_focus_idx = idx;
     }
+    m_focus_row = hr.row_idx;
+    m_focus_col = hr.col_idx;
 
     ensure_visible(idx);
     invalidate();
@@ -2055,9 +2065,8 @@ void PaneView::on_vscroll(WPARAM wp) {
 }
 
 void PaneView::on_key_down(WPARAM vk) {
-    if (m_groups.empty()) return;
+    if (m_groups.empty() || m_visual_rows.empty()) return;
     LayoutMetrics lm = compute_layout();
-    int count = static_cast<int>(m_groups.size());
     bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
 
@@ -2073,75 +2082,203 @@ void PaneView::on_key_down(WPARAM vk) {
         return;
     }
 
+    auto is_nav_row = [](const VisualRow& r) {
+        return !r.slots.empty() &&
+               (r.kind == VisualRowKind::Items ||
+                r.kind == VisualRowKind::StackRow ||
+                r.kind == VisualRowKind::UnfoldItems);
+    };
+
+    auto find_section_in_stack_rows = [&](int sidx, int& out_row, int& out_col) -> bool {
+        for (int r = 0; r < static_cast<int>(m_visual_rows.size()); ++r) {
+            const auto& row = m_visual_rows[r];
+            if (row.kind != VisualRowKind::StackRow) continue;
+            for (int c = 0; c < static_cast<int>(row.slots.size()); ++c) {
+                if (row.slots[c] == sidx) {
+                    out_row = r;
+                    out_col = c;
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
     if (vk == VK_ESCAPE) {
         if (is_grouping_active() && m_config->group_style == GroupStyle::Stacks && !m_expanded_stacks.empty()) {
+            int parent_sec = -1;
+            if (m_focus_row >= 0 && m_focus_row < static_cast<int>(m_visual_rows.size()) &&
+                m_visual_rows[m_focus_row].kind == VisualRowKind::UnfoldItems) {
+                parent_sec = m_visual_rows[m_focus_row].section_idx;
+            }
             m_expanded_stacks.clear();
             on_layout_changed();
+            if (parent_sec >= 0) {
+                find_section_in_stack_rows(parent_sec, m_focus_row, m_focus_col);
+            }
             return;
         }
     }
 
-    if (vk == VK_SPACE && is_grouping_active() && m_focus_idx >= 0) {
-        for (size_t s = 0; s < m_sections.size(); ++s) {
-            const auto& sec = m_sections[s];
-            if (sec.is_all_section || sec.item_indices.size() <= 1) continue;
-            for (int gi : sec.item_indices) {
-                if (gi == m_focus_idx) {
-                    if (m_config->group_style == GroupStyle::Stacks) {
-                        toggle_stack_unfold(static_cast<int>(s));
-                    } else if (m_config->group_style == GroupStyle::Sections) {
-                        toggle_section_collapse(static_cast<int>(s));
+    // Collect all navigable visual rows
+    std::vector<int> nav_rows;
+    nav_rows.reserve(m_visual_rows.size());
+    for (int r = 0; r < static_cast<int>(m_visual_rows.size()); ++r) {
+        if (is_nav_row(m_visual_rows[r])) nav_rows.push_back(r);
+    }
+    if (nav_rows.empty()) return;
+
+    // Resolve current focus position in nav_rows
+    int cur_nav = -1;
+    int cur_col = 0;
+    if (m_focus_row >= 0 && m_focus_row < static_cast<int>(m_visual_rows.size()) && is_nav_row(m_visual_rows[m_focus_row])) {
+        auto it = std::find(nav_rows.begin(), nav_rows.end(), m_focus_row);
+        if (it != nav_rows.end()) {
+            cur_nav = static_cast<int>(it - nav_rows.begin());
+            cur_col = std::clamp(m_focus_col, 0, static_cast<int>(m_visual_rows[m_focus_row].slots.size()) - 1);
+        }
+    }
+    if (cur_nav < 0 && m_focus_idx >= 0) {
+        for (int ni = 0; ni < static_cast<int>(nav_rows.size()) && cur_nav < 0; ++ni) {
+            const auto& row = m_visual_rows[nav_rows[ni]];
+            if (row.kind == VisualRowKind::StackRow) {
+                for (int c = 0; c < static_cast<int>(row.slots.size()); ++c) {
+                    int sidx = row.slots[c];
+                    if (sidx >= 0 && sidx < static_cast<int>(m_sections.size())) {
+                        for (int gi : m_sections[sidx].item_indices) {
+                            if (gi == m_focus_idx) { cur_nav = ni; cur_col = c; break; }
+                        }
                     }
-                    return;
+                    if (cur_nav >= 0) break;
+                }
+            } else {
+                for (int c = 0; c < static_cast<int>(row.slots.size()); ++c) {
+                    if (row.slots[c] == m_focus_idx) { cur_nav = ni; cur_col = c; break; }
                 }
             }
         }
     }
+    if (cur_nav < 0) {
+        cur_nav = 0;
+        cur_col = 0;
+    }
 
-    int cur = (m_focus_idx >= 0 && m_focus_idx < count) ? m_focus_idx : 0;
-    int next = cur;
-    int page_items = std::max(1, static_cast<int>(lm.content_h / lm.cell_h)) * lm.cols;
+    if (vk == VK_SPACE && is_grouping_active()) {
+        const auto& cur_row = m_visual_rows[nav_rows[cur_nav]];
+        if (m_config->group_style == GroupStyle::Stacks) {
+            int sidx = -1;
+            if (cur_row.kind == VisualRowKind::StackRow) {
+                sidx = cur_row.slots[cur_col];
+            } else if (cur_row.kind == VisualRowKind::UnfoldItems) {
+                sidx = cur_row.section_idx;
+            }
+            if (sidx >= 0 && sidx < static_cast<int>(m_sections.size()) &&
+                !m_sections[sidx].is_all_section && m_sections[sidx].item_indices.size() > 1) {
+                toggle_stack_unfold(sidx);
+                find_section_in_stack_rows(sidx, m_focus_row, m_focus_col);
+                return;
+            }
+        } else if (m_config->group_style == GroupStyle::Sections && cur_row.section_idx >= 0) {
+            toggle_section_collapse(cur_row.section_idx);
+            m_focus_row = -1;
+            m_focus_col = -1;
+            return;
+        }
+    }
+
+    const int nav_count = static_cast<int>(nav_rows.size());
+    int next_nav = cur_nav;
+    int next_col = cur_col;
+    int page_rows = std::max(1, static_cast<int>(lm.content_h / std::max(1.0f, lm.cell_h)));
 
     switch (vk) {
         case VK_UP:
-            next = (lm.cols > 1) ? ((cur >= lm.cols) ? (cur - lm.cols) : cur) : std::max(0, cur - 1);
+            if (cur_nav > 0) {
+                next_nav = cur_nav - 1;
+                next_col = std::min(cur_col, static_cast<int>(m_visual_rows[nav_rows[next_nav]].slots.size()) - 1);
+            }
             break;
         case VK_DOWN:
-            next = (lm.cols > 1) ? ((cur + lm.cols < count) ? (cur + lm.cols) : count - 1) : std::min(count - 1, cur + 1);
+            if (cur_nav + 1 < nav_count) {
+                next_nav = cur_nav + 1;
+                next_col = std::min(cur_col, static_cast<int>(m_visual_rows[nav_rows[next_nav]].slots.size()) - 1);
+            }
             break;
         case VK_LEFT:
             if (lm.cols <= 1) return;
-            next = std::max(0, cur - 1);
+            if (cur_col > 0) {
+                next_col = cur_col - 1;
+            } else if (cur_nav > 0) {
+                next_nav = cur_nav - 1;
+                next_col = static_cast<int>(m_visual_rows[nav_rows[next_nav]].slots.size()) - 1;
+            }
             break;
-        case VK_RIGHT:
+        case VK_RIGHT: {
             if (lm.cols <= 1) return;
-            next = std::min(count - 1, cur + 1);
+            int cur_slots = static_cast<int>(m_visual_rows[nav_rows[cur_nav]].slots.size());
+            if (cur_col + 1 < cur_slots) {
+                next_col = cur_col + 1;
+            } else if (cur_nav + 1 < nav_count) {
+                next_nav = cur_nav + 1;
+                next_col = 0;
+            }
             break;
-        case VK_HOME:  next = 0; break;
-        case VK_END:   next = count - 1; break;
-        case VK_PRIOR: next = std::max(0, cur - page_items); break;
-        case VK_NEXT:  next = std::min(count - 1, cur + page_items); break;
-        default: return;
+        }
+        case VK_HOME:
+            next_nav = 0;
+            next_col = 0;
+            break;
+        case VK_END:
+            next_nav = nav_count - 1;
+            next_col = static_cast<int>(m_visual_rows[nav_rows[next_nav]].slots.size()) - 1;
+            break;
+        case VK_PRIOR:
+            next_nav = std::max(0, cur_nav - page_rows);
+            next_col = std::min(cur_col, static_cast<int>(m_visual_rows[nav_rows[next_nav]].slots.size()) - 1);
+            break;
+        case VK_NEXT:
+            next_nav = std::min(nav_count - 1, cur_nav + page_rows);
+            next_col = std::min(cur_col, static_cast<int>(m_visual_rows[nav_rows[next_nav]].slots.size()) - 1);
+            break;
+        default:
+            return;
     }
 
-    if (shift && m_anchor_idx >= 0) {
-        std::fill(m_selected.begin(), m_selected.end(), false);
-        int a = std::min(m_anchor_idx, next);
-        int b = std::max(m_anchor_idx, next);
-        for (int i = a; i <= b; ++i) m_selected[i] = true;
+    int target_ridx = nav_rows[next_nav];
+    const auto& target_row = m_visual_rows[target_ridx];
+    m_focus_row = target_ridx;
+    m_focus_col = next_col;
+
+    if (target_row.kind == VisualRowKind::StackRow) {
+        int sidx = target_row.slots[next_col];
+        select_section(sidx, false, shift);
     } else {
-        std::fill(m_selected.begin(), m_selected.end(), false);
-        m_selected[next] = true;
-        m_anchor_idx = next;
+        int next = target_row.slots[next_col];
+        if (shift && m_anchor_idx >= 0) {
+            std::fill(m_selected.begin(), m_selected.end(), false);
+            int a = std::min(m_anchor_idx, next);
+            int b = std::max(m_anchor_idx, next);
+            for (int i = a; i <= b; ++i) m_selected[i] = true;
+        } else {
+            std::fill(m_selected.begin(), m_selected.end(), false);
+            m_selected[next] = true;
+            m_anchor_idx = next;
+        }
+        m_focus_idx = next;
     }
-    m_focus_idx = next;
-    ensure_visible(next);
+
+    if (target_row.y_top < m_scroll_y) {
+        scroll_to(target_row.y_top);
+    } else if (target_row.y_bottom > m_scroll_y + lm.content_h) {
+        scroll_to(target_row.y_bottom - lm.content_h);
+    }
     invalidate();
     if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
 }
 
 void PaneView::on_char(wchar_t ch) {
     if (ch < 32 || m_groups.empty()) return;
+    if (ch == L' ' && is_grouping_active()) return; // Space toggles stack unfold / section collapse
     ULONGLONG now = GetTickCount64();
     if (now - m_typeahead_tick > 900) {
         m_typeahead.clear();
@@ -2164,6 +2301,8 @@ void PaneView::on_char(wchar_t ch) {
                 std::fill(m_selected.begin(), m_selected.end(), false);
                 m_selected[i] = true;
                 m_anchor_idx = m_focus_idx = i;
+                m_focus_row = -1;
+                m_focus_col = -1;
                 ensure_visible(i);
                 invalidate();
                 if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
