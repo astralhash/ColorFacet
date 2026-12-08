@@ -26,6 +26,31 @@ enum class SortBy : uint32_t {
     Path = 4,
 };
 
+enum class GroupStyle : uint32_t {
+    None = 0,
+    Sections = 1,
+    Stacks = 2,
+};
+
+struct GroupPreset {
+    const char* name;
+    const char* pattern;
+    GroupStyle default_style;
+};
+
+inline const std::vector<GroupPreset>& get_group_presets() {
+    static const std::vector<GroupPreset> presets = {
+        { "Album Artist",       "%album artist%",                                      GroupStyle::Stacks },
+        { "Artist",             "%artist%",                                            GroupStyle::Stacks },
+        { "Decade",             "$if2($mul($div($year(%date%),10),10)s,Unknown)",      GroupStyle::Sections },
+        { "Year",               "$if2($year(%date%),Unknown)",                         GroupStyle::Sections },
+        { "Genre",              "%genre%",                                             GroupStyle::Sections },
+        { "First Letter (A-Z)", "$upper($left($swapprefix(%album%),1))",               GroupStyle::Sections },
+        { "Folder",             "$directory(%path%,2)",                                GroupStyle::Stacks },
+    };
+    return presets;
+}
+
 enum class SelectionAction : uint32_t {
     SendToLibraryPlaylist = 0,
     None = 1,
@@ -82,10 +107,13 @@ struct PaneConfig {
     bool show_all_item = true;
     bool show_stats_column = true;
     float weight = 1.0f; // Relative horizontal width weight
+    std::string group_pattern; // Optional titleformat pattern for grouping (empty = ungrouped)
+    GroupStyle group_style = GroupStyle::None;
+    bool group_sort_descending = false;
 };
 
 struct ElementConfig {
-    static constexpr uint32_t kVersion = 2;
+    static constexpr uint32_t kVersion = 3;
 
     std::vector<PaneConfig> panes;
     bool show_search_bar = true;
@@ -146,6 +174,9 @@ struct ElementConfig {
             out << static_cast<uint32_t>(p.show_all_item ? 1 : 0);
             out << static_cast<uint32_t>(p.show_stats_column ? 1 : 0);
             out << p.weight;
+            out << pfc::string8(p.group_pattern.c_str());
+            out << static_cast<uint32_t>(p.group_style);
+            out << static_cast<uint32_t>(p.group_sort_descending ? 1 : 0);
         }
         return out.finish(elem_guid);
     }
@@ -158,7 +189,7 @@ struct ElementConfig {
             ui_element_config_parser in(data);
             uint32_t version = 0;
             in >> version;
-            if (version != 1 && version != kVersion) {
+            if (version < 1 || version > kVersion) {
                 return make_default();
             }
             ElementConfig cfg;
@@ -197,6 +228,17 @@ struct ElementConfig {
                 p.show_all_item = (all != 0);
                 p.show_stats_column = (stats != 0);
                 p.weight = std::clamp(w, 0.1f, 10.0f);
+                if (version >= 3) {
+                    pfc::string8 gpat;
+                    uint32_t gstyle = 0, gdesc = 0;
+                    in >> gpat >> gstyle >> gdesc;
+                    p.group_pattern = gpat.c_str();
+                    p.group_style = static_cast<GroupStyle>(std::min<uint32_t>(gstyle, 2));
+                    p.group_sort_descending = (gdesc != 0);
+                    if (p.group_pattern.empty()) {
+                        p.group_style = GroupStyle::None;
+                    }
+                }
                 cfg.panes.push_back(std::move(p));
             }
             return cfg;

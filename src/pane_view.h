@@ -50,6 +50,9 @@ public:
     bool has_explicit_selection() const;
     void clear_selection();
     void on_layout_changed();
+    void rebuild_grouping();
+    void expand_all_groups();
+    void collapse_all_groups();
     void invalidate();
 
 private:
@@ -60,6 +63,56 @@ private:
     void create_device_resources();
     void discard_device_resources();
     void rebuild_text_formats();
+
+    struct DisplaySection {
+        std::wstring key;
+        std::wstring title;
+        std::wstring subtitle;
+        std::vector<int> item_indices;
+        size_t total_tracks = 0;
+        double total_duration = 0.0;
+        bool is_all_section = false;
+    };
+
+    enum class VisualRowKind : uint8_t {
+        Items,
+        SectionHeader,
+        StackRow,
+        UnfoldHeader,
+        UnfoldItems,
+    };
+
+    struct VisualRow {
+        VisualRowKind kind = VisualRowKind::Items;
+        float y_top = 0.0f;
+        float y_bottom = 0.0f;
+        int section_idx = -1;
+        int pointer_col = -1;
+        bool is_last_unfold = false;
+        std::vector<int> slots;
+    };
+
+    enum class HitKind : uint8_t {
+        None,
+        Item,
+        SectionHeader,
+        SectionChevron,
+        StackTile,
+        StackBadge,
+        UnfoldClose,
+    };
+
+    struct HitResult {
+        HitKind kind = HitKind::None;
+        int group_idx = -1;
+        int section_idx = -1;
+        int row_idx = -1;
+        int col_idx = -1;
+        bool operator==(const HitResult& o) const {
+            return kind == o.kind && group_idx == o.group_idx && section_idx == o.section_idx && row_idx == o.row_idx && col_idx == o.col_idx;
+        }
+        bool operator!=(const HitResult& o) const { return !(*this == o); }
+    };
 
     struct LayoutMetrics {
         float header_h = 24.0f;
@@ -74,15 +127,33 @@ private:
         float total_h = 0.0f;
     };
 
+    bool is_grouping_active() const;
+    bool is_section_all_selected(int section_idx) const;
+    bool is_section_any_selected(int section_idx) const;
+    void select_section(int section_idx, bool ctrl, bool shift);
+    void toggle_section_collapse(int section_idx);
+    void toggle_stack_unfold(int section_idx);
+
+    LayoutMetrics compute_base_metrics() const;
+    void rebuild_sections();
+    void rebuild_visual_rows();
     LayoutMetrics compute_layout() const;
     void update_scrollbar();
     void scroll_to(float new_y);
     void ensure_visible(int index);
+    void ensure_section_visible(int section_idx);
+    HitResult hit_test(float x_dip, float y_dip) const;
     int hit_test_item(float x_dip, float y_dip) const;
     bool hit_test_header(float y_dip) const;
 
     void on_paint();
     void draw_header(const LayoutMetrics& lm);
+    void draw_section_header(const VisualRow& row, const LayoutMetrics& lm, bool hovered, bool chevron_hovered);
+    void draw_unfold_header(const VisualRow& row, const LayoutMetrics& lm, bool close_hovered);
+    void draw_unfold_row_chrome(const VisualRow& row, const LayoutMetrics& lm);
+    void draw_stack_item(int section_idx, const D2D1_RECT_F& rc, float thumb, bool hovered, bool badge_hovered);
+    void draw_stack_thumbnail(int section_idx, const D2D1_RECT_F& box, bool expanded, bool badge_hovered);
+    D2D1_RECT_F compute_stack_badge_rect(const D2D1_RECT_F& cell_rc, float thumb) const;
     void draw_text_item(int idx, const D2D1_RECT_F& rc, bool selected, bool hovered);
     void draw_art_bottom_item(int idx, const D2D1_RECT_F& rc, float thumb, bool selected, bool hovered);
     void draw_art_right_item(int idx, const D2D1_RECT_F& rc, float thumb, bool selected, bool hovered);
@@ -113,9 +184,16 @@ private:
 
     std::vector<FacetGroup> m_groups;
     std::vector<bool> m_selected;
+    std::vector<DisplaySection> m_sections;
+    std::vector<VisualRow> m_visual_rows;
+    float m_total_h = 0.0f;
+    std::unordered_set<std::wstring> m_collapsed_sections;
+    std::unordered_set<std::wstring> m_expanded_stacks;
+
     int m_anchor_idx = -1;
     int m_focus_idx = -1;
     int m_hover_idx = -1;
+    HitResult m_hover_hit;
     bool m_tracking_mouse = false;
     float m_scroll_y = 0.0f;
 

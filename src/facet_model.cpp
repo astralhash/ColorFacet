@@ -110,6 +110,7 @@ std::vector<FacetGroup> build_pane_groups(
 
     titleformat_object::ptr tf_main;
     titleformat_object::ptr tf_sub;
+    titleformat_object::ptr tf_group;
     auto compiler = titleformat_compiler::get();
     std::string mv_field;
     const bool is_mv = is_simple_multivalue_pattern(cfg.pattern, mv_field);
@@ -119,6 +120,9 @@ std::vector<FacetGroup> build_pane_groups(
     if (!cfg.subtitle_pattern.empty()) {
         compiler->compile_safe(tf_sub, cfg.subtitle_pattern.c_str());
     }
+    if (cfg.group_style != GroupStyle::None && !cfg.group_pattern.empty()) {
+        compiler->compile_safe(tf_group, cfg.group_pattern.c_str());
+    }
 
     // Group map: lowercased UTF-8 key -> index in groups vector
     std::unordered_map<std::string, size_t> key_to_idx;
@@ -127,6 +131,7 @@ std::vector<FacetGroup> build_pane_groups(
 
     pfc::string8 formatted;
     pfc::string8 sub_formatted;
+    pfc::string8 grp_formatted;
     double grand_duration = 0.0;
 
     auto add_to_group = [&](const std::string& display_utf8,
@@ -151,6 +156,15 @@ std::vector<FacetGroup> build_pane_groups(
                 sub_formatted.reset();
                 handle->format_title(nullptr, sub_formatted, tf_sub, nullptr);
                 g.subtitle = utf8_to_wide(sub_formatted.c_str(), sub_formatted.get_length());
+            }
+            if (tf_group.is_valid()) {
+                grp_formatted.reset();
+                handle->format_title(nullptr, grp_formatted, tf_group, nullptr);
+                if (grp_formatted.is_empty()) {
+                    g.group_key = L"?";
+                } else {
+                    g.group_key = utf8_to_wide(grp_formatted.c_str(), grp_formatted.get_length());
+                }
             }
             g.total_duration = (length > 0.0 ? length : 0.0);
             g.tracks.add_item(handle);

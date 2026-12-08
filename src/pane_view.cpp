@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "pane_view.h"
+#include <shlwapi.h>
 
 namespace colorfacet {
 
@@ -7,6 +8,20 @@ namespace {
 constexpr wchar_t kPaneClassName[] = L"ColorFacetPaneViewWnd";
 constexpr size_t kMaxGpuBitmaps = 256;
 constexpr float kHeaderHeight = 24.0f;
+constexpr float kSectionHeaderHeight = 28.0f;
+constexpr float kUnfoldHeaderHeight = 30.0f;
+constexpr float kTrayInsetX = 5.0f;
+
+std::wstring to_lower_wide(const std::wstring& s) {
+    std::wstring out = s;
+    for (wchar_t& c : out) c = static_cast<wchar_t>(towlower(c));
+    return out;
+}
+
+bool is_unknown_label(const std::wstring& s) {
+    if (s.empty() || s == L"?") return true;
+    return _wcsicmp(s.c_str(), L"Unknown") == 0;
+}
 }
 
 PaneView::PaneView(size_t pane_index, PaneConfig* config, PaneCallbacks callbacks)
@@ -82,6 +97,7 @@ void PaneView::set_groups(std::vector<FacetGroup>&& groups, bool preserve_select
     m_groups = std::move(groups);
     m_selected.assign(m_groups.size(), false);
     m_hover_idx = -1;
+    m_hover_hit = {};
     m_anchor_idx = -1;
     m_focus_idx = -1;
 
@@ -97,6 +113,9 @@ void PaneView::set_groups(std::vector<FacetGroup>&& groups, bool preserve_select
         }
         m_anchor_idx = m_focus_idx;
     }
+
+    rebuild_sections();
+    rebuild_visual_rows();
 
     // Clamp scroll
     LayoutMetrics lm = compute_layout();
@@ -125,11 +144,50 @@ void PaneView::clear_selection() {
 }
 
 void PaneView::on_layout_changed() {
+    rebuild_visual_rows();
     LayoutMetrics lm = compute_layout();
     float max_scroll = std::max(0.0f, lm.total_h - lm.content_h);
     m_scroll_y = std::clamp(m_scroll_y, 0.0f, max_scroll);
     update_scrollbar();
     invalidate();
+}
+
+void PaneView::rebuild_grouping() {
+    rebuild_sections();
+    rebuild_visual_rows();
+    LayoutMetrics lm = compute_layout();
+    float max_scroll = std::max(0.0f, lm.total_h - lm.content_h);
+    m_scroll_y = std::clamp(m_scroll_y, 0.0f, max_scroll);
+    update_scrollbar();
+    invalidate();
+}
+
+void PaneView::expand_all_groups() {
+    if (!is_grouping_active()) return;
+    if (m_config->group_style == GroupStyle::Sections) {
+        m_collapsed_sections.clear();
+    } else if (m_config->group_style == GroupStyle::Stacks) {
+        for (const auto& s : m_sections) {
+            if (!s.is_all_section && s.item_indices.size() > 1) {
+                m_expanded_stacks.insert(s.key);
+            }
+        }
+    }
+    on_layout_changed();
+}
+
+void PaneView::collapse_all_groups() {
+    if (!is_grouping_active()) return;
+    if (m_config->group_style == GroupStyle::Sections) {
+        for (const auto& s : m_sections) {
+            if (!s.is_all_section) {
+                m_collapsed_sections.insert(s.key);
+            }
+        }
+    } else if (m_config->group_style == GroupStyle::Stacks) {
+        m_expanded_stacks.clear();
+    }
+    on_layout_changed();
 }
 
 void PaneView::invalidate() {
@@ -198,8 +256,9 @@ LRESULT PaneView::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_MOUSELEAVE:
             m_tracking_mouse = false;
-            if (m_hover_idx != -1) {
+            if (m_hover_idx != -1 || m_hover_hit.kind != HitKind::None) {
                 m_hover_idx = -1;
+                m_hover_hit = {};
                 invalidate();
             }
             return 0;
@@ -330,7 +389,160 @@ void PaneView::rebuild_text_formats() {
     m_font_right  = make_fmt(std::max(9.0f, font_size - 1.0f), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false);
 }
 
-PaneView::LayoutMetrics PaneView::compute_layout() const {
+bool PaneView::is_grouping_active() const {
+    return m_config && m_config->group_style != GroupStyle::None && !m_config->group_pattern.empty();
+}
+
+bool PaneView::is_section_all_selected(int section_idx) const {
+    if (section_idx < 0 || section_idx >= static_cast<int>(m_sections.size())) return false;
+    const auto& items = m_sections[section_idx].item_indices;
+    if (items.empty()) return false;
+    for (int gi : items) {
+        if (gi < 0 || gi >= static_cast<int>(m_selected.size()) || !m_selected[gi]) return false;
+    }
+    return true;
+}
+
+bool PaneView::is_section_any_selected(int section_idx) const {
+    if (section_idx < 0 || section_idx >= static_cast<int>(m_sections.size())) return false;
+    for (int gi : m_sections[section_idx].item_indices) {
+        if (gi >= 0 && gi < static_cast<int>(m_selected.size()) && m_selected[gi]) return true;
+    }
+    return false;
+}
+
+void PaneView::select_section(int section_idx, bool ctrl, bool shift) {
+    if (section_idx < 0 || section_idx >= static_cast<int>(m_sections.size())) return;
+    const auto& items = m_sections[section_idx].item_indices;
+    if (items.empty()) return;
+
+    if (shift && m_anchor_idx >= 0 && m_anchor_idx < static_cast<int>(m_selected.size())) {
+        if (!ctrl) std::fill(m_selected.begin(), m_selected.end(), false);
+        int target = items.back();
+        int a = std::min(m_anchor_idx, items.front());
+        int b = std::max(m_anchor_idx, target);
+        for (int i = a; i <= b; ++i) m_selected[i] = true;
+        m_focus_idx = items.front();
+    } else if (ctrl) {
+        bool all_sel = is_section_all_selected(section_idx);
+        for (int gi : items) {
+            if (gi >= 0 && gi < static_cast<int>(m_selected.size())) m_selected[gi] = !all_sel;
+        }
+        m_anchor_idx = m_focus_idx = items.front();
+    } else {
+        std::fill(m_selected.begin(), m_selected.end(), false);
+        for (int gi : items) {
+            if (gi >= 0 && gi < static_cast<int>(m_selected.size())) m_selected[gi] = true;
+        }
+        m_anchor_idx = m_focus_idx = items.front();
+    }
+}
+
+void PaneView::toggle_section_collapse(int section_idx) {
+    if (section_idx < 0 || section_idx >= static_cast<int>(m_sections.size())) return;
+    const auto& key = m_sections[section_idx].key;
+    if (m_collapsed_sections.count(key)) {
+        m_collapsed_sections.erase(key);
+    } else {
+        m_collapsed_sections.insert(key);
+    }
+    on_layout_changed();
+}
+
+void PaneView::toggle_stack_unfold(int section_idx) {
+    if (section_idx < 0 || section_idx >= static_cast<int>(m_sections.size())) return;
+    const auto& sec = m_sections[section_idx];
+    if (sec.is_all_section || sec.item_indices.size() <= 1) return;
+    bool expanding = false;
+    if (m_expanded_stacks.count(sec.key)) {
+        m_expanded_stacks.erase(sec.key);
+    } else {
+        m_expanded_stacks.insert(sec.key);
+        expanding = true;
+    }
+    rebuild_visual_rows();
+    LayoutMetrics lm = compute_layout();
+    float max_scroll = std::max(0.0f, lm.total_h - lm.content_h);
+    m_scroll_y = std::clamp(m_scroll_y, 0.0f, max_scroll);
+    if (expanding) {
+        ensure_section_visible(section_idx);
+    }
+    update_scrollbar();
+    invalidate();
+}
+
+void PaneView::rebuild_sections() {
+    m_sections.clear();
+    if (!is_grouping_active() || m_groups.empty()) return;
+
+    std::unordered_map<std::wstring, size_t> key_to_idx;
+    std::vector<DisplaySection> normal_sections;
+    bool has_all = false;
+    DisplaySection all_sec;
+
+    for (size_t i = 0; i < m_groups.size(); ++i) {
+        const FacetGroup& g = m_groups[i];
+        if (g.is_all_row) {
+            has_all = true;
+            all_sec.key = L"__ALL__";
+            all_sec.title = g.name;
+            all_sec.subtitle = g.subtitle;
+            all_sec.item_indices.push_back(static_cast<int>(i));
+            all_sec.total_tracks = g.tracks.get_count();
+            all_sec.total_duration = g.total_duration;
+            all_sec.is_all_section = true;
+            continue;
+        }
+        std::wstring title = g.group_key.empty() ? L"?" : g.group_key;
+        std::wstring key = to_lower_wide(title);
+        auto it = key_to_idx.find(key);
+        if (it == key_to_idx.end()) {
+            size_t sidx = normal_sections.size();
+            key_to_idx.emplace(key, sidx);
+            DisplaySection sec;
+            sec.key = std::move(key);
+            sec.title = std::move(title);
+            sec.item_indices.push_back(static_cast<int>(i));
+            sec.total_tracks = g.tracks.get_count();
+            sec.total_duration = g.total_duration;
+            normal_sections.push_back(std::move(sec));
+        } else {
+            DisplaySection& sec = normal_sections[it->second];
+            sec.item_indices.push_back(static_cast<int>(i));
+            sec.total_tracks += g.tracks.get_count();
+            sec.total_duration += g.total_duration;
+        }
+    }
+
+    const bool desc = m_config->group_sort_descending;
+    std::sort(normal_sections.begin(), normal_sections.end(), [&](const DisplaySection& a, const DisplaySection& b) {
+        bool au = is_unknown_label(a.title);
+        bool bu = is_unknown_label(b.title);
+        if (au != bu) return !au; // Keep "?" / "Unknown" at the end
+        int cmp = StrCmpLogicalW(a.title.c_str(), b.title.c_str());
+        return desc ? (cmp > 0) : (cmp < 0);
+    });
+
+    for (auto& sec : normal_sections) {
+        wchar_t buf[96];
+        std::wstring dur = format_duration(sec.total_duration);
+        swprintf_s(buf, L"%zu %s \u2022 %s",
+            sec.item_indices.size(),
+            sec.item_indices.size() == 1 ? L"item" : L"items",
+            dur.c_str());
+        sec.subtitle = buf;
+    }
+
+    m_sections.reserve(normal_sections.size() + (has_all ? 1 : 0));
+    if (has_all) {
+        m_sections.push_back(std::move(all_sec));
+    }
+    for (auto& sec : normal_sections) {
+        m_sections.push_back(std::move(sec));
+    }
+}
+
+PaneView::LayoutMetrics PaneView::compute_base_metrics() const {
     LayoutMetrics lm;
     lm.header_h = kHeaderHeight;
     if (!m_hwnd || !m_config) return lm;
@@ -344,7 +556,6 @@ PaneView::LayoutMetrics PaneView::compute_layout() const {
 
     const float fixed_thumb = static_cast<float>(std::clamp(m_config->thumb_size, 48, 320));
     const int fixed_cols = (m_config->fixed_columns >= 2 && m_config->fixed_columns <= 5) ? m_config->fixed_columns : 0;
-    const int count = static_cast<int>(m_groups.size());
 
     switch (m_config->view_mode) {
         case ViewMode::Text:
@@ -366,7 +577,8 @@ PaneView::LayoutMetrics PaneView::compute_layout() const {
                 lm.cell_w = avail / lm.cols;
                 lm.thumb = fixed_thumb;
             }
-            bool has_sub = !m_config->subtitle_pattern.empty();
+            bool has_sub = !m_config->subtitle_pattern.empty() ||
+                           (m_config->group_style == GroupStyle::Stacks && !m_config->group_pattern.empty());
             lm.cell_h = lm.thumb + (has_sub ? 44.0f : 28.0f);
             lm.pad_x = 4.0f;
             break;
@@ -404,9 +616,132 @@ PaneView::LayoutMetrics PaneView::compute_layout() const {
             break;
         }
     }
+    return lm;
+}
 
-    lm.rows = (count + lm.cols - 1) / lm.cols;
-    lm.total_h = lm.rows * lm.cell_h + 6.0f;
+void PaneView::rebuild_visual_rows() {
+    m_visual_rows.clear();
+    m_total_h = 0.0f;
+    if (!m_hwnd || !m_config || m_groups.empty()) return;
+
+    LayoutMetrics lm = compute_base_metrics();
+    const int cols = std::max(1, lm.cols);
+    float cur_y = 0.0f;
+
+    if (!is_grouping_active()) {
+        const int count = static_cast<int>(m_groups.size());
+        for (int i = 0; i < count; i += cols) {
+            VisualRow row;
+            row.kind = VisualRowKind::Items;
+            row.y_top = cur_y;
+            row.y_bottom = cur_y + lm.cell_h;
+            for (int c = 0; c < cols && (i + c) < count; ++c) {
+                row.slots.push_back(i + c);
+            }
+            cur_y = row.y_bottom;
+            m_visual_rows.push_back(std::move(row));
+        }
+    } else if (m_config->group_style == GroupStyle::Sections) {
+        for (size_t s = 0; s < m_sections.size(); ++s) {
+            const auto& sec = m_sections[s];
+            if (sec.is_all_section) {
+                VisualRow row;
+                row.kind = VisualRowKind::Items;
+                row.y_top = cur_y;
+                row.y_bottom = cur_y + lm.cell_h;
+                row.section_idx = static_cast<int>(s);
+                row.slots = sec.item_indices;
+                cur_y = row.y_bottom + 4.0f;
+                m_visual_rows.push_back(std::move(row));
+                continue;
+            }
+
+            VisualRow hdr;
+            hdr.kind = VisualRowKind::SectionHeader;
+            hdr.y_top = cur_y;
+            hdr.y_bottom = cur_y + kSectionHeaderHeight;
+            hdr.section_idx = static_cast<int>(s);
+            cur_y = hdr.y_bottom;
+            m_visual_rows.push_back(std::move(hdr));
+
+            if (!m_collapsed_sections.count(sec.key)) {
+                const size_t n = sec.item_indices.size();
+                for (size_t i = 0; i < n; i += static_cast<size_t>(cols)) {
+                    VisualRow row;
+                    row.kind = VisualRowKind::Items;
+                    row.y_top = cur_y;
+                    row.y_bottom = cur_y + lm.cell_h;
+                    row.section_idx = static_cast<int>(s);
+                    for (int c = 0; c < cols && (i + c) < n; ++c) {
+                        row.slots.push_back(sec.item_indices[i + c]);
+                    }
+                    cur_y = row.y_bottom;
+                    m_visual_rows.push_back(std::move(row));
+                }
+                cur_y += 6.0f;
+            }
+        }
+    } else if (m_config->group_style == GroupStyle::Stacks) {
+        const size_t nsec = m_sections.size();
+        for (size_t i = 0; i < nsec; i += static_cast<size_t>(cols)) {
+            VisualRow srow;
+            srow.kind = VisualRowKind::StackRow;
+            srow.y_top = cur_y;
+            srow.y_bottom = cur_y + lm.cell_h;
+            for (int c = 0; c < cols && (i + c) < nsec; ++c) {
+                srow.slots.push_back(static_cast<int>(i + c));
+            }
+            cur_y = srow.y_bottom;
+            std::vector<int> row_secs = srow.slots;
+            m_visual_rows.push_back(std::move(srow));
+
+            // Inline unfold drawers for any expanded multi-item stack in this row
+            for (int col = 0; col < static_cast<int>(row_secs.size()); ++col) {
+                int s = row_secs[col];
+                const auto& sec = m_sections[s];
+                if (sec.is_all_section || sec.item_indices.size() <= 1) continue;
+                if (!m_expanded_stacks.count(sec.key)) continue;
+
+                cur_y += 2.0f;
+                VisualRow uhdr;
+                uhdr.kind = VisualRowKind::UnfoldHeader;
+                uhdr.y_top = cur_y;
+                uhdr.y_bottom = cur_y + kUnfoldHeaderHeight;
+                uhdr.section_idx = s;
+                uhdr.pointer_col = col;
+                cur_y = uhdr.y_bottom;
+                m_visual_rows.push_back(std::move(uhdr));
+
+                const size_t ni = sec.item_indices.size();
+                for (size_t j = 0; j < ni; j += static_cast<size_t>(cols)) {
+                    VisualRow urow;
+                    urow.kind = VisualRowKind::UnfoldItems;
+                    urow.y_top = cur_y;
+                    urow.y_bottom = cur_y + lm.cell_h;
+                    urow.section_idx = s;
+                    for (int c = 0; c < cols && (j + c) < ni; ++c) {
+                        urow.slots.push_back(sec.item_indices[j + c]);
+                    }
+                    bool is_last = (j + static_cast<size_t>(cols) >= ni);
+                    if (is_last) {
+                        urow.is_last_unfold = true;
+                        urow.y_bottom += 6.0f;
+                    }
+                    cur_y = urow.y_bottom;
+                    m_visual_rows.push_back(std::move(urow));
+                }
+                cur_y += 6.0f;
+            }
+        }
+    }
+
+    m_total_h = cur_y + 6.0f;
+}
+
+PaneView::LayoutMetrics PaneView::compute_layout() const {
+    LayoutMetrics lm = compute_base_metrics();
+    lm.rows = static_cast<int>(m_visual_rows.size());
+    lm.total_h = m_total_h;
     return lm;
 }
 
@@ -437,13 +772,59 @@ void PaneView::scroll_to(float new_y) {
 void PaneView::ensure_visible(int index) {
     if (index < 0 || index >= static_cast<int>(m_groups.size())) return;
     LayoutMetrics lm = compute_layout();
-    int row = index / lm.cols;
-    float top = row * lm.cell_h;
-    float bottom = top + lm.cell_h;
-    if (top < m_scroll_y) {
-        scroll_to(top);
-    } else if (bottom > m_scroll_y + lm.content_h) {
-        scroll_to(bottom - lm.content_h);
+    for (const auto& row : m_visual_rows) {
+        if (row.kind == VisualRowKind::Items || row.kind == VisualRowKind::UnfoldItems) {
+            for (int slot : row.slots) {
+                if (slot == index) {
+                    if (row.y_top < m_scroll_y) {
+                        scroll_to(row.y_top);
+                    } else if (row.y_bottom > m_scroll_y + lm.content_h) {
+                        scroll_to(row.y_bottom - lm.content_h);
+                    }
+                    return;
+                }
+            }
+        } else if (row.kind == VisualRowKind::StackRow) {
+            for (int sidx : row.slots) {
+                if (sidx >= 0 && sidx < static_cast<int>(m_sections.size())) {
+                    for (int gi : m_sections[sidx].item_indices) {
+                        if (gi == index) {
+                            if (row.y_top < m_scroll_y) {
+                                scroll_to(row.y_top);
+                            } else if (row.y_bottom > m_scroll_y + lm.content_h) {
+                                scroll_to(row.y_bottom - lm.content_h);
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+void PaneView::ensure_section_visible(int section_idx) {
+    if (section_idx < 0 || section_idx >= static_cast<int>(m_sections.size())) return;
+    LayoutMetrics lm = compute_layout();
+    float first_top = -1.0f;
+    float last_bot = -1.0f;
+    for (const auto& row : m_visual_rows) {
+        if ((row.kind == VisualRowKind::UnfoldHeader || row.kind == VisualRowKind::UnfoldItems) &&
+            row.section_idx == section_idx) {
+            if (first_top < 0.0f) first_top = row.y_top;
+            last_bot = row.y_bottom;
+        }
+    }
+    if (first_top >= 0.0f) {
+        if (last_bot - first_top <= lm.content_h) {
+            if (last_bot > m_scroll_y + lm.content_h) {
+                scroll_to(last_bot - lm.content_h);
+            } else if (first_top < m_scroll_y) {
+                scroll_to(first_top);
+            }
+        } else if (first_top > m_scroll_y + lm.content_h - 60.0f || first_top < m_scroll_y) {
+            scroll_to(std::max(0.0f, first_top - 24.0f));
+        }
     }
 }
 
@@ -451,17 +832,115 @@ bool PaneView::hit_test_header(float y_dip) const {
     return y_dip >= 0.0f && y_dip < kHeaderHeight;
 }
 
-int PaneView::hit_test_item(float x_dip, float y_dip) const {
-    if (y_dip < kHeaderHeight || m_groups.empty()) return -1;
+D2D1_RECT_F PaneView::compute_stack_badge_rect(const D2D1_RECT_F& cell_rc, float thumb) const {
+    if (!m_config || m_config->view_mode == ViewMode::Text) {
+        return D2D1::RectF(cell_rc.left + 4.0f, cell_rc.top, cell_rc.left + 26.0f, cell_rc.bottom);
+    }
+    D2D1_RECT_F art_box;
+    if (m_config->view_mode == ViewMode::ArtBottomLabels) {
+        float art_x = cell_rc.left + ((cell_rc.right - cell_rc.left) - thumb) * 0.5f;
+        float art_y = cell_rc.top + 7.0f;
+        art_box = D2D1::RectF(art_x, art_y, art_x + thumb, art_y + thumb);
+    } else if (m_config->view_mode == ViewMode::ArtRightLabels) {
+        float art_y = cell_rc.top + ((cell_rc.bottom - cell_rc.top) - thumb) * 0.5f;
+        art_box = D2D1::RectF(cell_rc.left + 8.0f, art_y, cell_rc.left + 8.0f + thumb, art_y + thumb);
+    } else {
+        float art_x = cell_rc.left + ((cell_rc.right - cell_rc.left) - thumb) * 0.5f;
+        float art_y = cell_rc.top + ((cell_rc.bottom - cell_rc.top) - thumb) * 0.5f;
+        art_box = D2D1::RectF(art_x, art_y, art_x + thumb, art_y + thumb);
+    }
+    float step = std::clamp((art_box.right - art_box.left) * 0.055f, 4.0f, 8.0f);
+    D2D1_RECT_F front = D2D1::RectF(art_box.left, art_box.top + 2.0f * step, art_box.right - 2.0f * step, art_box.bottom);
+    float bw = std::min(44.0f, std::max(28.0f, (front.right - front.left) * 0.36f));
+    float bh = 18.0f;
+    return D2D1::RectF(front.right - bw - 4.0f, front.top + 4.0f, front.right - 4.0f, front.top + 4.0f + bh);
+}
+
+PaneView::HitResult PaneView::hit_test(float x_dip, float y_dip) const {
+    HitResult hr;
+    if (y_dip < kHeaderHeight || m_visual_rows.empty()) return hr;
     LayoutMetrics lm = compute_layout();
     float rel_y = (y_dip - lm.header_h) + m_scroll_y;
-    if (rel_y < 0.0f) return -1;
-    int row = static_cast<int>(rel_y / lm.cell_h);
-    int col = static_cast<int>((x_dip - lm.pad_x) / lm.cell_w);
-    col = std::clamp(col, 0, lm.cols - 1);
-    int idx = row * lm.cols + col;
-    if (idx < 0 || idx >= static_cast<int>(m_groups.size())) return -1;
-    return idx;
+    if (rel_y < 0.0f) return hr;
+
+    auto it = std::lower_bound(m_visual_rows.begin(), m_visual_rows.end(), rel_y,
+        [](const VisualRow& r, float y) { return r.y_bottom <= y; });
+    if (it == m_visual_rows.end() || rel_y < it->y_top) return hr;
+
+    const VisualRow& row = *it;
+    int ridx = static_cast<int>(it - m_visual_rows.begin());
+
+    switch (row.kind) {
+        case VisualRowKind::SectionHeader: {
+            hr.row_idx = ridx;
+            hr.section_idx = row.section_idx;
+            hr.kind = (x_dip < 28.0f) ? HitKind::SectionChevron : HitKind::SectionHeader;
+            return hr;
+        }
+        case VisualRowKind::UnfoldHeader: {
+            float tray_right = lm.content_w - kTrayInsetX;
+            hr.row_idx = ridx;
+            hr.section_idx = row.section_idx;
+            if (x_dip >= tray_right - 30.0f && x_dip <= tray_right) {
+                hr.kind = HitKind::UnfoldClose;
+            } else {
+                hr.kind = HitKind::SectionHeader;
+            }
+            return hr;
+        }
+        case VisualRowKind::Items:
+        case VisualRowKind::UnfoldItems: {
+            float pad_x = lm.pad_x;
+            float cell_w = lm.cell_w;
+            if (row.kind == VisualRowKind::UnfoldItems) {
+                float tray_w = std::max(40.0f, lm.content_w - 2.0f * kTrayInsetX - 8.0f);
+                pad_x = kTrayInsetX + 4.0f;
+                cell_w = tray_w / std::max(1, lm.cols);
+            }
+            if (x_dip < pad_x) return hr;
+            int col = static_cast<int>((x_dip - pad_x) / cell_w);
+            if (col < 0 || col >= static_cast<int>(row.slots.size())) return hr;
+            hr.kind = HitKind::Item;
+            hr.group_idx = row.slots[col];
+            hr.section_idx = row.section_idx;
+            hr.row_idx = ridx;
+            hr.col_idx = col;
+            return hr;
+        }
+        case VisualRowKind::StackRow: {
+            if (x_dip < lm.pad_x) return hr;
+            int col = static_cast<int>((x_dip - lm.pad_x) / lm.cell_w);
+            if (col < 0 || col >= static_cast<int>(row.slots.size())) return hr;
+            int sidx = row.slots[col];
+            if (sidx < 0 || sidx >= static_cast<int>(m_sections.size())) return hr;
+            const auto& sec = m_sections[sidx];
+            hr.row_idx = ridx;
+            hr.col_idx = col;
+            hr.section_idx = sidx;
+            if (sec.is_all_section || sec.item_indices.size() <= 1) {
+                hr.kind = HitKind::Item;
+                hr.group_idx = sec.item_indices.empty() ? -1 : sec.item_indices[0];
+                return hr;
+            }
+            float cell_x = lm.pad_x + col * lm.cell_w;
+            float cell_y = lm.header_h + row.y_top - m_scroll_y;
+            D2D1_RECT_F cell_rc = D2D1::RectF(cell_x, cell_y, cell_x + lm.cell_w, cell_y + (row.y_bottom - row.y_top));
+            D2D1_RECT_F badge_rc = compute_stack_badge_rect(cell_rc, lm.thumb);
+            if (x_dip >= badge_rc.left - 2.0f && x_dip <= badge_rc.right + 2.0f &&
+                y_dip >= badge_rc.top - 2.0f && y_dip <= badge_rc.bottom + 2.0f) {
+                hr.kind = HitKind::StackBadge;
+            } else {
+                hr.kind = HitKind::StackTile;
+            }
+            return hr;
+        }
+    }
+    return hr;
+}
+
+int PaneView::hit_test_item(float x_dip, float y_dip) const {
+    HitResult hr = hit_test(x_dip, y_dip);
+    return (hr.kind == HitKind::Item) ? hr.group_idx : -1;
 }
 
 ID2D1Bitmap* PaneView::get_or_upload_bitmap(const std::shared_ptr<const DecodedImage>& img) {
@@ -530,33 +1009,90 @@ void PaneView::on_paint() {
             m_rt->DrawTextW(L"No items", 8, m_font_center.Get(), msg_rc, m_brush.Get());
         }
     } else {
-        int first_row = std::max(0, static_cast<int>(std::floor(m_scroll_y / lm.cell_h)));
-        int last_row = std::min(lm.rows - 1, static_cast<int>(std::ceil((m_scroll_y + lm.content_h) / lm.cell_h)));
-        int count = static_cast<int>(m_groups.size());
+        auto it = std::lower_bound(m_visual_rows.begin(), m_visual_rows.end(), m_scroll_y,
+            [](const VisualRow& r, float y) { return r.y_bottom <= y; });
+        const float max_y = m_scroll_y + lm.content_h;
 
-        for (int r = first_row; r <= last_row; ++r) {
-            float y = lm.header_h + r * lm.cell_h - m_scroll_y;
-            for (int c = 0; c < lm.cols; ++c) {
-                int idx = r * lm.cols + c;
-                if (idx >= count) break;
-                float x = lm.pad_x + c * lm.cell_w;
-                D2D1_RECT_F cell_rc = D2D1::RectF(x, y, x + lm.cell_w, y + lm.cell_h);
-                bool sel = (idx < static_cast<int>(m_selected.size()) && m_selected[idx]);
-                bool hov = (idx == m_hover_idx);
+        auto draw_item_cell = [&](int idx, const D2D1_RECT_F& cell_rc, float thumb) {
+            bool sel = (idx >= 0 && idx < static_cast<int>(m_selected.size()) && m_selected[idx]);
+            bool hov = (m_hover_hit.kind == HitKind::Item && m_hover_hit.group_idx == idx);
+            switch (m_config->view_mode) {
+                case ViewMode::Text:
+                    draw_text_item(idx, cell_rc, sel, hov);
+                    break;
+                case ViewMode::ArtBottomLabels:
+                    draw_art_bottom_item(idx, cell_rc, thumb, sel, hov);
+                    break;
+                case ViewMode::ArtRightLabels:
+                    draw_art_right_item(idx, cell_rc, thumb, sel, hov);
+                    break;
+                case ViewMode::ArtNoLabels:
+                    draw_art_nolabel_item(idx, cell_rc, thumb, sel, hov);
+                    break;
+            }
+        };
 
-                switch (m_config->view_mode) {
-                    case ViewMode::Text:
-                        draw_text_item(idx, cell_rc, sel, hov);
-                        break;
-                    case ViewMode::ArtBottomLabels:
-                        draw_art_bottom_item(idx, cell_rc, lm.thumb, sel, hov);
-                        break;
-                    case ViewMode::ArtRightLabels:
-                        draw_art_right_item(idx, cell_rc, lm.thumb, sel, hov);
-                        break;
-                    case ViewMode::ArtNoLabels:
-                        draw_art_nolabel_item(idx, cell_rc, lm.thumb, sel, hov);
-                        break;
+        for (; it != m_visual_rows.end() && it->y_top < max_y; ++it) {
+            const VisualRow& row = *it;
+            int ridx = static_cast<int>(it - m_visual_rows.begin());
+            float y = lm.header_h + row.y_top - m_scroll_y;
+
+            switch (row.kind) {
+                case VisualRowKind::SectionHeader: {
+                    bool hov = (m_hover_hit.row_idx == ridx &&
+                                (m_hover_hit.kind == HitKind::SectionHeader || m_hover_hit.kind == HitKind::SectionChevron));
+                    bool chev_hov = (m_hover_hit.row_idx == ridx && m_hover_hit.kind == HitKind::SectionChevron);
+                    draw_section_header(row, lm, hov, chev_hov);
+                    break;
+                }
+                case VisualRowKind::UnfoldHeader: {
+                    bool close_hov = (m_hover_hit.row_idx == ridx && m_hover_hit.kind == HitKind::UnfoldClose);
+                    draw_unfold_header(row, lm, close_hov);
+                    break;
+                }
+                case VisualRowKind::Items: {
+                    for (int c = 0; c < static_cast<int>(row.slots.size()); ++c) {
+                        int idx = row.slots[c];
+                        float x = lm.pad_x + c * lm.cell_w;
+                        D2D1_RECT_F cell_rc = D2D1::RectF(x, y, x + lm.cell_w, y + lm.cell_h);
+                        draw_item_cell(idx, cell_rc, lm.thumb);
+                    }
+                    break;
+                }
+                case VisualRowKind::UnfoldItems: {
+                    draw_unfold_row_chrome(row, lm);
+                    float tray_w = std::max(40.0f, lm.content_w - 2.0f * kTrayInsetX - 8.0f);
+                    float pad_x = kTrayInsetX + 4.0f;
+                    float cell_w = tray_w / std::max(1, lm.cols);
+                    float thumb = std::min(lm.thumb, std::max(36.0f, cell_w - 14.0f));
+                    for (int c = 0; c < static_cast<int>(row.slots.size()); ++c) {
+                        int idx = row.slots[c];
+                        float x = pad_x + c * cell_w;
+                        D2D1_RECT_F cell_rc = D2D1::RectF(x, y, x + cell_w, y + lm.cell_h);
+                        draw_item_cell(idx, cell_rc, thumb);
+                    }
+                    break;
+                }
+                case VisualRowKind::StackRow: {
+                    for (int c = 0; c < static_cast<int>(row.slots.size()); ++c) {
+                        int sidx = row.slots[c];
+                        if (sidx < 0 || sidx >= static_cast<int>(m_sections.size())) continue;
+                        float x = lm.pad_x + c * lm.cell_w;
+                        D2D1_RECT_F cell_rc = D2D1::RectF(x, y, x + lm.cell_w, y + lm.cell_h);
+                        const auto& sec = m_sections[sidx];
+                        if (sec.is_all_section || sec.item_indices.size() <= 1) {
+                            if (!sec.item_indices.empty()) {
+                                draw_item_cell(sec.item_indices[0], cell_rc, lm.thumb);
+                            }
+                        } else {
+                            bool hov = (m_hover_hit.row_idx == ridx && m_hover_hit.col_idx == c &&
+                                        (m_hover_hit.kind == HitKind::StackTile || m_hover_hit.kind == HitKind::StackBadge));
+                            bool badge_hov = (m_hover_hit.row_idx == ridx && m_hover_hit.col_idx == c &&
+                                              m_hover_hit.kind == HitKind::StackBadge);
+                            draw_stack_item(sidx, cell_rc, lm.thumb, hov, badge_hov);
+                        }
+                    }
+                    break;
                 }
             }
         }
@@ -588,9 +1124,12 @@ void PaneView::draw_header(const LayoutMetrics& lm) {
     m_rt->DrawLine(D2D1::Point2F(0.0f, lm.header_h - 0.5f),
                    D2D1::Point2F(lm.content_w, lm.header_h - 0.5f), m_brush.Get(), 1.0f);
 
-    // Title + sort arrow
+    // Title + sort arrow (+ subtle group indicator when active)
     std::wstring title = utf8_to_wide(m_config->title);
     title += m_config->sort_descending ? L" \u25BE" : L" \u25B4";
+    if (is_grouping_active()) {
+        title += (m_config->group_style == GroupStyle::Stacks) ? L"  [Stacks]" : L"  [Grouped]";
+    }
 
     m_brush->SetColor(text);
     if (m_font_header) {
@@ -611,6 +1150,386 @@ void PaneView::draw_header(const LayoutMetrics& lm) {
         m_brush->SetColor(colorref_to_d2d(m_theme.text, 0.55f));
         D2D1_RECT_F rrc = D2D1::RectF(lm.content_w - 64.0f, 0.0f, lm.content_w - 8.0f, lm.header_h);
         m_rt->DrawTextW(rbuf, static_cast<UINT32>(wcslen(rbuf)), m_font_right.Get(), rrc, m_brush.Get());
+    }
+}
+
+void PaneView::draw_section_header(const VisualRow& row, const LayoutMetrics& lm, bool hovered, bool chevron_hovered) {
+    if (row.section_idx < 0 || row.section_idx >= static_cast<int>(m_sections.size())) return;
+    const DisplaySection& sec = m_sections[row.section_idx];
+    const bool collapsed = m_collapsed_sections.count(sec.key) > 0;
+    const bool all_sel = is_section_all_selected(row.section_idx);
+
+    float y = lm.header_h + row.y_top - m_scroll_y;
+    float h = row.y_bottom - row.y_top;
+    D2D1_RECT_F rc = D2D1::RectF(0.0f, y, lm.content_w, y + h);
+
+    D2D1_COLOR_F bg = colorref_to_d2d(m_theme.bg);
+    D2D1_COLOR_F text = colorref_to_d2d(m_theme.text);
+    D2D1_COLOR_F sel_col = colorref_to_d2d(m_theme.selection);
+
+    if (all_sel) {
+        m_brush->SetColor(blend_color(bg, sel_col, m_theme.is_dark ? 0.25f : 0.16f));
+        m_rt->FillRectangle(rc, m_brush.Get());
+    } else if (hovered) {
+        m_brush->SetColor(blend_color(bg, text, 0.05f));
+        m_rt->FillRectangle(rc, m_brush.Get());
+    }
+
+    // Chevron
+    const wchar_t* chev = collapsed ? L"\u25B8" : L"\u25BE";
+    m_brush->SetColor(chevron_hovered ? sel_col : colorref_to_d2d(m_theme.text, 0.72f));
+    if (m_font_bold) {
+        D2D1_RECT_F crc = D2D1::RectF(8.0f, y, 26.0f, y + h);
+        m_rt->DrawTextW(chev, 1, m_font_bold.Get(), crc, m_brush.Get());
+    }
+
+    // Title + count
+    wchar_t label[256];
+    swprintf_s(label, L"%s  (%zu)", sec.title.c_str(), sec.item_indices.size());
+    m_brush->SetColor(all_sel ? sel_col : text);
+    if (m_font_bold) {
+        D2D1_RECT_F trc = D2D1::RectF(26.0f, y, lm.content_w - 16.0f, y + h);
+        m_rt->DrawTextW(label, static_cast<UINT32>(wcslen(label)), m_font_bold.Get(), trc, m_brush.Get());
+    }
+
+    // Subtle divider line at bottom of section header
+    m_brush->SetColor(blend_color(bg, text, 0.14f));
+    m_rt->DrawLine(
+        D2D1::Point2F(8.0f, y + h - 0.5f),
+        D2D1::Point2F(lm.content_w - 8.0f, y + h - 0.5f),
+        m_brush.Get(), 1.0f);
+}
+
+void PaneView::draw_unfold_header(const VisualRow& row, const LayoutMetrics& lm, bool close_hovered) {
+    if (row.section_idx < 0 || row.section_idx >= static_cast<int>(m_sections.size())) return;
+    const DisplaySection& sec = m_sections[row.section_idx];
+
+    float y = lm.header_h + row.y_top - m_scroll_y;
+    float h = row.y_bottom - row.y_top;
+    float tray_l = kTrayInsetX;
+    float tray_r = lm.content_w - kTrayInsetX;
+    float body_top = y + 6.0f;
+
+    D2D1_COLOR_F bg = colorref_to_d2d(m_theme.bg);
+    D2D1_COLOR_F text = colorref_to_d2d(m_theme.text);
+    D2D1_COLOR_F sel_col = colorref_to_d2d(m_theme.selection);
+    D2D1_COLOR_F tray_bg = blend_color(bg, text, m_theme.is_dark ? 0.06f : 0.045f);
+    D2D1_COLOR_F tray_border = blend_color(bg, text, 0.20f);
+
+    // Tray header body
+    D2D1_RECT_F body_rc = D2D1::RectF(tray_l, body_top, tray_r, y + h);
+    m_brush->SetColor(tray_bg);
+    m_rt->FillRectangle(body_rc, m_brush.Get());
+
+    // Pointer triangle connecting up to the unfolded stack tile
+    float px = lm.pad_x + (row.pointer_col + 0.5f) * lm.cell_w;
+    px = std::clamp(px, tray_l + 14.0f, std::max(tray_l + 14.0f, tray_r - 14.0f));
+    const float pw = 7.0f;
+
+    if (ID2D1Factory* factory = get_d2d_factory()) {
+        ComPtr<ID2D1PathGeometry> tri;
+        if (SUCCEEDED(factory->CreatePathGeometry(tri.GetAddressOf())) && tri) {
+            ComPtr<ID2D1GeometrySink> sink;
+            if (SUCCEEDED(tri->Open(sink.GetAddressOf())) && sink) {
+                sink->BeginFigure(D2D1::Point2F(px - pw, body_top + 0.5f), D2D1_FIGURE_BEGIN_FILLED);
+                sink->AddLine(D2D1::Point2F(px, y + 0.5f));
+                sink->AddLine(D2D1::Point2F(px + pw, body_top + 0.5f));
+                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink->Close();
+                m_brush->SetColor(tray_bg);
+                m_rt->FillGeometry(tri.Get(), m_brush.Get());
+            }
+        }
+    }
+
+    // Top border with notch for the pointer triangle, plus side borders
+    m_brush->SetColor(tray_border);
+    m_rt->DrawLine(D2D1::Point2F(tray_l, body_top), D2D1::Point2F(px - pw, body_top), m_brush.Get(), 1.0f);
+    m_rt->DrawLine(D2D1::Point2F(px - pw, body_top), D2D1::Point2F(px, y + 0.5f), m_brush.Get(), 1.0f);
+    m_rt->DrawLine(D2D1::Point2F(px, y + 0.5f), D2D1::Point2F(px + pw, body_top), m_brush.Get(), 1.0f);
+    m_rt->DrawLine(D2D1::Point2F(px + pw, body_top), D2D1::Point2F(tray_r, body_top), m_brush.Get(), 1.0f);
+    m_rt->DrawLine(D2D1::Point2F(tray_l + 0.5f, body_top), D2D1::Point2F(tray_l + 0.5f, y + h), m_brush.Get(), 1.0f);
+    m_rt->DrawLine(D2D1::Point2F(tray_r - 0.5f, body_top), D2D1::Point2F(tray_r - 0.5f, y + h), m_brush.Get(), 1.0f);
+
+    // Stack title + count
+    wchar_t hdr_txt[256];
+    swprintf_s(hdr_txt, L"%s  \u2014  %s", sec.title.c_str(), sec.subtitle.c_str());
+    m_brush->SetColor(text);
+    if (m_font_bold) {
+        D2D1_RECT_F trc = D2D1::RectF(tray_l + 10.0f, body_top, tray_r - 32.0f, y + h);
+        m_rt->DrawTextW(hdr_txt, static_cast<UINT32>(wcslen(hdr_txt)), m_font_bold.Get(), trc, m_brush.Get());
+    }
+
+    // Close '×' button on right
+    D2D1_RECT_F close_rc = D2D1::RectF(tray_r - 26.0f, body_top + 2.0f, tray_r - 4.0f, y + h - 2.0f);
+    if (close_hovered) {
+        m_brush->SetColor(blend_color(tray_bg, sel_col, 0.35f));
+        m_rt->FillRoundedRectangle(D2D1::RoundedRect(close_rc, 3.0f, 3.0f), m_brush.Get());
+    }
+    m_brush->SetColor(close_hovered ? text : colorref_to_d2d(m_theme.text, 0.65f));
+    if (m_font_center) {
+        D2D1_RECT_F xrc = D2D1::RectF(close_rc.left, close_rc.top + 1.0f, close_rc.right, close_rc.bottom);
+        m_rt->DrawTextW(L"\u00D7", 1, m_font_center.Get(), xrc, m_brush.Get());
+    }
+}
+
+void PaneView::draw_unfold_row_chrome(const VisualRow& row, const LayoutMetrics& lm) {
+    float y = lm.header_h + row.y_top - m_scroll_y;
+    float h = row.y_bottom - row.y_top;
+    float tray_l = kTrayInsetX;
+    float tray_r = lm.content_w - kTrayInsetX;
+
+    D2D1_COLOR_F bg = colorref_to_d2d(m_theme.bg);
+    D2D1_COLOR_F text = colorref_to_d2d(m_theme.text);
+    D2D1_COLOR_F tray_bg = blend_color(bg, text, m_theme.is_dark ? 0.06f : 0.045f);
+    D2D1_COLOR_F tray_border = blend_color(bg, text, 0.20f);
+
+    m_brush->SetColor(tray_bg);
+    m_rt->FillRectangle(D2D1::RectF(tray_l, y, tray_r, y + h), m_brush.Get());
+
+    m_brush->SetColor(tray_border);
+    m_rt->DrawLine(D2D1::Point2F(tray_l + 0.5f, y), D2D1::Point2F(tray_l + 0.5f, y + h), m_brush.Get(), 1.0f);
+    m_rt->DrawLine(D2D1::Point2F(tray_r - 0.5f, y), D2D1::Point2F(tray_r - 0.5f, y + h), m_brush.Get(), 1.0f);
+    if (row.is_last_unfold) {
+        m_rt->DrawLine(D2D1::Point2F(tray_l, y + h - 0.5f), D2D1::Point2F(tray_r, y + h - 0.5f), m_brush.Get(), 1.0f);
+    }
+}
+
+void PaneView::draw_stack_item(int section_idx, const D2D1_RECT_F& rc, float thumb, bool hovered, bool badge_hovered) {
+    if (section_idx < 0 || section_idx >= static_cast<int>(m_sections.size())) return;
+    const DisplaySection& sec = m_sections[section_idx];
+    const bool expanded = m_expanded_stacks.count(sec.key) > 0;
+    const bool all_sel = is_section_all_selected(section_idx);
+    const bool any_sel = !all_sel && is_section_any_selected(section_idx);
+
+    D2D1_COLOR_F bg = colorref_to_d2d(m_theme.bg);
+    D2D1_COLOR_F text = colorref_to_d2d(m_theme.text);
+    D2D1_COLOR_F sel_col = colorref_to_d2d(m_theme.selection);
+
+    if (m_config->view_mode == ViewMode::Text) {
+        if (all_sel) {
+            bool focused = (GetFocus() == m_hwnd);
+            m_brush->SetColor(focused ? sel_col : blend_color(bg, sel_col, 0.55f));
+            m_rt->FillRectangle(rc, m_brush.Get());
+        } else if (any_sel) {
+            m_brush->SetColor(blend_color(bg, sel_col, 0.22f));
+            m_rt->FillRectangle(rc, m_brush.Get());
+        } else if (hovered) {
+            m_brush->SetColor(blend_color(bg, text, 0.07f));
+            m_rt->FillRectangle(rc, m_brush.Get());
+        }
+
+        D2D1_COLOR_F fg = text;
+        if (all_sel) {
+            float lum = 0.299f * sel_col.r + 0.587f * sel_col.g + 0.114f * sel_col.b;
+            fg = (lum < 0.55f) ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
+        }
+
+        const wchar_t* chev = expanded ? L"\u25BE" : L"\u25B8";
+        m_brush->SetColor(badge_hovered ? sel_col : fg);
+        if (m_font_bold) {
+            D2D1_RECT_F crc = D2D1::RectF(rc.left + 8.0f, rc.top, rc.left + 24.0f, rc.bottom);
+            m_rt->DrawTextW(chev, 1, m_font_bold.Get(), crc, m_brush.Get());
+        }
+
+        float stats_w = (m_config->show_stats_column && (rc.right - rc.left) > 150.0f) ? 96.0f : 0.0f;
+        wchar_t label[256];
+        swprintf_s(label, L"%s (%zu)", sec.title.c_str(), sec.item_indices.size());
+        m_brush->SetColor(fg);
+        if (m_font_bold) {
+            D2D1_RECT_F trc = D2D1::RectF(rc.left + 24.0f, rc.top, rc.right - 8.0f - stats_w, rc.bottom);
+            m_rt->DrawTextW(label, static_cast<UINT32>(wcslen(label)), m_font_bold.Get(), trc, m_brush.Get());
+        }
+        if (stats_w > 0.0f && m_font_right) {
+            wchar_t sbuf[64];
+            std::wstring dur = format_duration(sec.total_duration);
+            swprintf_s(sbuf, L"%zu (%s)", sec.total_tracks, dur.c_str());
+            D2D1_COLOR_F sfg = fg;
+            sfg.a = all_sel ? 0.85f : 0.55f;
+            m_brush->SetColor(sfg);
+            D2D1_RECT_F src = D2D1::RectF(rc.right - stats_w - 4.0f, rc.top, rc.right - 8.0f, rc.bottom);
+            m_rt->DrawTextW(sbuf, static_cast<UINT32>(wcslen(sbuf)), m_font_right.Get(), src, m_brush.Get());
+        }
+        return;
+    }
+
+    D2D1_RECT_F card = D2D1::RectF(rc.left + 3.0f, rc.top + 3.0f, rc.right - 3.0f, rc.bottom - 3.0f);
+    D2D1_ROUNDED_RECT rcard = D2D1::RoundedRect(card, 5.0f, 5.0f);
+
+    if (m_config->view_mode != ViewMode::ArtNoLabels) {
+        if (all_sel) {
+            bool focused = (GetFocus() == m_hwnd);
+            m_brush->SetColor(focused ? sel_col : blend_color(bg, sel_col, 0.55f));
+            m_rt->FillRoundedRectangle(rcard, m_brush.Get());
+        } else if (expanded) {
+            m_brush->SetColor(blend_color(bg, text, m_theme.is_dark ? 0.09f : 0.07f));
+            m_rt->FillRoundedRectangle(rcard, m_brush.Get());
+            m_brush->SetColor(blend_color(bg, sel_col, 0.55f));
+            m_rt->DrawRoundedRectangle(rcard, m_brush.Get(), 1.25f);
+        } else if (any_sel) {
+            m_brush->SetColor(blend_color(bg, sel_col, 0.20f));
+            m_rt->FillRoundedRectangle(rcard, m_brush.Get());
+        } else if (hovered) {
+            m_brush->SetColor(blend_color(bg, text, 0.08f));
+            m_rt->FillRoundedRectangle(rcard, m_brush.Get());
+        }
+    }
+
+    D2D1_COLOR_F fg = text;
+    if (all_sel && m_config->view_mode != ViewMode::ArtNoLabels) {
+        float lum = 0.299f * sel_col.r + 0.587f * sel_col.g + 0.114f * sel_col.b;
+        fg = (lum < 0.55f) ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
+    }
+
+    if (m_config->view_mode == ViewMode::ArtBottomLabels) {
+        float art_x = rc.left + ((rc.right - rc.left) - thumb) * 0.5f;
+        float art_y = rc.top + 7.0f;
+        D2D1_RECT_F art_box = D2D1::RectF(art_x, art_y, art_x + thumb, art_y + thumb);
+        draw_stack_thumbnail(section_idx, art_box, expanded, badge_hovered);
+
+        float label_top = art_box.bottom + 4.0f;
+        if (m_font_center) {
+            m_brush->SetColor(fg);
+            D2D1_RECT_F nrc = D2D1::RectF(card.left + 4.0f, label_top, card.right - 4.0f, label_top + 17.0f);
+            m_rt->DrawTextW(sec.title.c_str(), static_cast<UINT32>(sec.title.size()), m_font_center.Get(), nrc, m_brush.Get());
+        }
+        if (m_font_center_small) {
+            D2D1_COLOR_F sfg = fg;
+            sfg.a = all_sel ? 0.85f : 0.65f;
+            m_brush->SetColor(sfg);
+            D2D1_RECT_F src = D2D1::RectF(card.left + 4.0f, label_top + 16.0f, card.right - 4.0f, card.bottom - 2.0f);
+            m_rt->DrawTextW(sec.subtitle.c_str(), static_cast<UINT32>(sec.subtitle.size()), m_font_center_small.Get(), src, m_brush.Get());
+        }
+    } else if (m_config->view_mode == ViewMode::ArtRightLabels) {
+        float art_y = rc.top + ((rc.bottom - rc.top) - thumb) * 0.5f;
+        D2D1_RECT_F art_box = D2D1::RectF(card.left + 5.0f, art_y, card.left + 5.0f + thumb, art_y + thumb);
+        draw_stack_thumbnail(section_idx, art_box, expanded, badge_hovered);
+
+        float tx = art_box.right + 10.0f;
+        float ty = card.top + 8.0f;
+        if (m_font_bold) {
+            m_brush->SetColor(fg);
+            D2D1_RECT_F nrc = D2D1::RectF(tx, ty, card.right - 6.0f, ty + 20.0f);
+            m_rt->DrawTextW(sec.title.c_str(), static_cast<UINT32>(sec.title.size()), m_font_bold.Get(), nrc, m_brush.Get());
+            ty += 20.0f;
+        }
+        if (m_font_small) {
+            D2D1_COLOR_F sfg = fg;
+            sfg.a = all_sel ? 0.85f : 0.70f;
+            m_brush->SetColor(sfg);
+            D2D1_RECT_F src = D2D1::RectF(tx, ty, card.right - 6.0f, ty + 18.0f);
+            m_rt->DrawTextW(sec.subtitle.c_str(), static_cast<UINT32>(sec.subtitle.size()), m_font_small.Get(), src, m_brush.Get());
+        }
+    } else {
+        // ArtNoLabels
+        float art_x = rc.left + ((rc.right - rc.left) - thumb) * 0.5f;
+        float art_y = rc.top + ((rc.bottom - rc.top) - thumb) * 0.5f;
+        D2D1_RECT_F art_box = D2D1::RectF(art_x, art_y, art_x + thumb, art_y + thumb);
+        if (all_sel || expanded) {
+            D2D1_RECT_F frame = D2D1::RectF(art_box.left - 3.0f, art_box.top - 3.0f, art_box.right + 3.0f, art_box.bottom + 3.0f);
+            m_brush->SetColor(all_sel ? sel_col : blend_color(bg, sel_col, 0.55f));
+            m_rt->FillRoundedRectangle(D2D1::RoundedRect(frame, 4.0f, 4.0f), m_brush.Get());
+        }
+        draw_stack_thumbnail(section_idx, art_box, expanded, badge_hovered);
+
+        if (hovered && m_font_center_small) {
+            float step = std::clamp(thumb * 0.055f, 4.0f, 8.0f);
+            D2D1_RECT_F bar = D2D1::RectF(art_box.left, art_box.bottom - 22.0f, art_box.right - 2.0f * step, art_box.bottom);
+            m_brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.72f));
+            m_rt->FillRectangle(bar, m_brush.Get());
+            m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f));
+            D2D1_RECT_F trc = D2D1::RectF(bar.left + 3.0f, bar.top + 3.0f, bar.right - 3.0f, bar.bottom - 2.0f);
+            m_rt->DrawTextW(sec.title.c_str(), static_cast<UINT32>(sec.title.size()), m_font_center_small.Get(), trc, m_brush.Get());
+        }
+    }
+}
+
+void PaneView::draw_stack_thumbnail(int section_idx, const D2D1_RECT_F& box, bool expanded, bool badge_hovered) {
+    const DisplaySection& sec = m_sections[section_idx];
+    const size_t n = sec.item_indices.size();
+    const float bw = box.right - box.left;
+    const float step = std::clamp(bw * 0.055f, 4.0f, 8.0f);
+    const uint32_t req_px = static_cast<uint32_t>(std::ceil(bw * dpi_scale()));
+
+    D2D1_RECT_F front = D2D1::RectF(box.left, box.top + 2.0f * step, box.right - 2.0f * step, box.bottom);
+
+    auto draw_card = [&](int group_idx, const D2D1_RECT_F& card_rc, float dim_alpha) {
+        const FacetGroup& g = m_groups[group_idx];
+        bool drew = false;
+        if (g.tracks.get_count() > 0) {
+            auto img = ArtCache::get().get_or_request(
+                g.art_key, g.tracks[0], m_config->art_type, req_px, m_hwnd);
+            if (img && !img->no_art) {
+                if (ID2D1Bitmap* bmp = get_or_upload_bitmap(img)) {
+                    m_rt->DrawBitmap(bmp, card_rc, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                    drew = true;
+                }
+            }
+        }
+        if (!drew) {
+            draw_placeholder_art(card_rc, false);
+        }
+        if (dim_alpha > 0.0f) {
+            m_brush->SetColor(m_theme.is_dark
+                ? D2D1::ColorF(0.0f, 0.0f, 0.0f, dim_alpha)
+                : D2D1::ColorF(1.0f, 1.0f, 1.0f, dim_alpha * 0.65f));
+            m_rt->FillRectangle(card_rc, m_brush.Get());
+        }
+        m_brush->SetColor(colorref_to_d2d(m_theme.text, 0.24f));
+        m_rt->DrawRectangle(card_rc, m_brush.Get(), 1.0f);
+    };
+
+    // Draw back cards (up to 2) behind the front cover
+    if (n >= 3) {
+        D2D1_RECT_F back2 = D2D1::RectF(
+            front.left + 2.0f * step, front.top - 2.0f * step,
+            front.right + 2.0f * step, front.bottom - 2.0f * step);
+        draw_card(sec.item_indices[2], back2, 0.36f);
+    }
+    if (n >= 2) {
+        D2D1_RECT_F back1 = D2D1::RectF(
+            front.left + step, front.top - step,
+            front.right + step, front.bottom - step);
+        draw_card(sec.item_indices[1], back1, 0.20f);
+    }
+
+    // Subtle drop shadow under front cover for depth
+    D2D1_RECT_F shadow = D2D1::RectF(front.left + 2.0f, front.top - 1.5f, front.right + 2.5f, front.bottom + 1.5f);
+    m_brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, m_theme.is_dark ? 0.45f : 0.22f));
+    m_rt->FillRectangle(shadow, m_brush.Get());
+
+    // Front cover
+    if (n >= 1) {
+        draw_card(sec.item_indices[0], front, 0.0f);
+    }
+
+    // Rounded count + unfold pill badge in top-right of front cover
+    float pill_w = std::min(44.0f, std::max(28.0f, (front.right - front.left) * 0.36f));
+    float pill_h = 18.0f;
+    D2D1_RECT_F badge = D2D1::RectF(front.right - pill_w - 4.0f, front.top + 4.0f, front.right - 4.0f, front.top + 4.0f + pill_h);
+    D2D1_ROUNDED_RECT rbadge = D2D1::RoundedRect(badge, 9.0f, 9.0f);
+
+    D2D1_COLOR_F sel_col = colorref_to_d2d(m_theme.selection);
+    if (expanded || badge_hovered) {
+        m_brush->SetColor(sel_col);
+    } else {
+        m_brush->SetColor(D2D1::ColorF(0.08f, 0.08f, 0.08f, 0.78f));
+    }
+    m_rt->FillRoundedRectangle(rbadge, m_brush.Get());
+    m_brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.28f));
+    m_rt->DrawRoundedRectangle(rbadge, m_brush.Get(), 0.8f);
+
+    wchar_t btxt[24];
+    swprintf_s(btxt, L"%zu %s", n, expanded ? L"\u25B4" : L"\u25BE");
+    D2D1_COLOR_F bfg = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f);
+    if (expanded || badge_hovered) {
+        float lum = 0.299f * sel_col.r + 0.587f * sel_col.g + 0.114f * sel_col.b;
+        bfg = (lum < 0.55f) ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.96f);
+    }
+    m_brush->SetColor(bfg);
+    if (m_font_center_small) {
+        D2D1_RECT_F trc = D2D1::RectF(badge.left + 2.0f, badge.top + 1.5f, badge.right - 2.0f, badge.bottom);
+        m_rt->DrawTextW(btxt, static_cast<UINT32>(wcslen(btxt)), m_font_center_small.Get(), trc, m_brush.Get());
     }
 }
 
@@ -896,8 +1815,8 @@ void PaneView::on_lbutton_down(int x, int y, WPARAM keys) {
         return;
     }
 
-    int idx = hit_test_item(xd, yd);
-    if (idx < 0) {
+    HitResult hr = hit_test(xd, yd);
+    if (hr.kind == HitKind::None) {
         if (has_explicit_selection()) {
             clear_selection();
             if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
@@ -905,8 +1824,44 @@ void PaneView::on_lbutton_down(int x, int y, WPARAM keys) {
         return;
     }
 
+    if (hr.kind == HitKind::SectionChevron) {
+        toggle_section_collapse(hr.section_idx);
+        return;
+    }
+
+    if (hr.kind == HitKind::UnfoldClose) {
+        toggle_stack_unfold(hr.section_idx);
+        return;
+    }
+
+    if (hr.kind == HitKind::StackBadge) {
+        toggle_stack_unfold(hr.section_idx);
+        return;
+    }
+
     bool ctrl = (keys & MK_CONTROL) != 0;
     bool shift = (keys & MK_SHIFT) != 0;
+
+    if (hr.kind == HitKind::SectionHeader) {
+        select_section(hr.section_idx, ctrl, shift);
+        invalidate();
+        if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
+        return;
+    }
+
+    if (hr.kind == HitKind::StackTile) {
+        select_section(hr.section_idx, ctrl, shift);
+        if (!ctrl && !shift) {
+            toggle_stack_unfold(hr.section_idx);
+        } else {
+            invalidate();
+        }
+        if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
+        return;
+    }
+
+    int idx = hr.group_idx;
+    if (idx < 0 || idx >= static_cast<int>(m_groups.size())) return;
 
     if (shift && m_anchor_idx >= 0 && m_anchor_idx < static_cast<int>(m_selected.size())) {
         if (!ctrl) std::fill(m_selected.begin(), m_selected.end(), false);
@@ -934,7 +1889,25 @@ void PaneView::on_lbutton_dblclk(int x, int y) {
     float xd = x / dpi_scale();
     float yd = y / dpi_scale();
     if (hit_test_header(yd)) return;
-    int idx = hit_test_item(xd, yd);
+    HitResult hr = hit_test(xd, yd);
+    if (hr.kind == HitKind::SectionHeader || hr.kind == HitKind::SectionChevron) {
+        if (m_config && m_config->group_style == GroupStyle::Sections) {
+            toggle_section_collapse(hr.section_idx);
+        } else if (m_config && m_config->group_style == GroupStyle::Stacks) {
+            toggle_stack_unfold(hr.section_idx);
+        }
+        return;
+    }
+    if (hr.kind == HitKind::StackTile) {
+        if (!is_section_all_selected(hr.section_idx)) {
+            select_section(hr.section_idx, false, false);
+            invalidate();
+            if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
+        }
+        if (m_callbacks.on_double_click) m_callbacks.on_double_click(m_pane_index);
+        return;
+    }
+    int idx = (hr.kind == HitKind::Item) ? hr.group_idx : -1;
     if (idx >= 0) {
         if (!m_selected[idx]) {
             std::fill(m_selected.begin(), m_selected.end(), false);
@@ -951,7 +1924,17 @@ void PaneView::on_mbutton_down(int x, int y) {
     SetFocus(m_hwnd);
     float xd = x / dpi_scale();
     float yd = y / dpi_scale();
-    int idx = hit_test_item(xd, yd);
+    HitResult hr = hit_test(xd, yd);
+    if (hr.kind == HitKind::StackTile || hr.kind == HitKind::SectionHeader) {
+        if (!is_section_all_selected(hr.section_idx)) {
+            select_section(hr.section_idx, false, false);
+            invalidate();
+            if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
+        }
+        if (m_callbacks.on_middle_click) m_callbacks.on_middle_click(m_pane_index);
+        return;
+    }
+    int idx = (hr.kind == HitKind::Item) ? hr.group_idx : -1;
     if (idx >= 0) {
         if (!m_selected[idx]) {
             std::fill(m_selected.begin(), m_selected.end(), false);
@@ -978,7 +1961,20 @@ void PaneView::on_rbutton_up(int x, int y) {
         return;
     }
 
-    int idx = hit_test_item(xd, yd);
+    HitResult hr = hit_test(xd, yd);
+    if (hr.kind == HitKind::StackTile || hr.kind == HitKind::StackBadge || hr.kind == HitKind::SectionHeader) {
+        if (!is_section_all_selected(hr.section_idx)) {
+            select_section(hr.section_idx, false, false);
+            invalidate();
+            if (m_callbacks.on_selection_changed) m_callbacks.on_selection_changed(m_pane_index);
+        }
+        if (m_callbacks.on_item_context_menu) {
+            m_callbacks.on_item_context_menu(m_pane_index, pt);
+        }
+        return;
+    }
+
+    int idx = (hr.kind == HitKind::Item) ? hr.group_idx : -1;
     if (idx >= 0) {
         if (!m_selected[idx]) {
             std::fill(m_selected.begin(), m_selected.end(), false);
@@ -1003,8 +1999,10 @@ void PaneView::on_mouse_move(int x, int y) {
         TrackMouseEvent(&tme);
         m_tracking_mouse = true;
     }
-    int idx = hit_test_item(x / dpi_scale(), y / dpi_scale());
-    if (idx != m_hover_idx) {
+    HitResult hr = hit_test(x / dpi_scale(), y / dpi_scale());
+    int idx = (hr.kind == HitKind::Item) ? hr.group_idx : -1;
+    if (hr != m_hover_hit || idx != m_hover_idx) {
+        m_hover_hit = hr;
         m_hover_idx = idx;
         invalidate();
     }
@@ -1021,6 +2019,7 @@ void PaneView::on_mouse_wheel(short delta, WPARAM keys) {
             float ratio = (old_lm.total_h > 0.0f) ? (m_scroll_y / old_lm.total_h) : 0.0f;
             m_config->fixed_columns = 0;
             m_config->thumb_size = next;
+            rebuild_visual_rows();
             LayoutMetrics new_lm = compute_layout();
             m_scroll_y = std::clamp(ratio * new_lm.total_h, 0.0f, std::max(0.0f, new_lm.total_h - new_lm.content_h));
             update_scrollbar();
@@ -1072,6 +2071,31 @@ void PaneView::on_key_down(WPARAM vk) {
     if (vk == VK_RETURN) {
         if (m_callbacks.on_double_click) m_callbacks.on_double_click(m_pane_index);
         return;
+    }
+
+    if (vk == VK_ESCAPE) {
+        if (is_grouping_active() && m_config->group_style == GroupStyle::Stacks && !m_expanded_stacks.empty()) {
+            m_expanded_stacks.clear();
+            on_layout_changed();
+            return;
+        }
+    }
+
+    if (vk == VK_SPACE && is_grouping_active() && m_focus_idx >= 0) {
+        for (size_t s = 0; s < m_sections.size(); ++s) {
+            const auto& sec = m_sections[s];
+            if (sec.is_all_section || sec.item_indices.size() <= 1) continue;
+            for (int gi : sec.item_indices) {
+                if (gi == m_focus_idx) {
+                    if (m_config->group_style == GroupStyle::Stacks) {
+                        toggle_stack_unfold(static_cast<int>(s));
+                    } else if (m_config->group_style == GroupStyle::Sections) {
+                        toggle_section_collapse(static_cast<int>(s));
+                    }
+                    return;
+                }
+            }
+        }
     }
 
     int cur = (m_focus_idx >= 0 && m_focus_idx < count) ? m_focus_idx : 0;

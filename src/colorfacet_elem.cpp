@@ -992,10 +992,19 @@ void ColorFacetElement::on_pane_header_context_menu(size_t pane_idx, POINT scree
     if (pane_idx >= m_config.panes.size()) return;
     PaneConfig& pc = m_config.panes[pane_idx];
     const auto presets = get_general_settings().columns;
+    const auto& group_presets = get_group_presets();
 
     enum {
         kPresetBase = 100,
+        kGroupPresetBase = 150,
         kCustomPattern = 200,
+        kGroupNone = 201,
+        kGroupCustom = 202,
+        kGroupStyleSections = 203,
+        kGroupStyleStacks = 204,
+        kGroupSortDesc = 205,
+        kGroupExpandAll = 206,
+        kGroupCollapseAll = 207,
         kViewText = 210,
         kViewArtBottom,
         kViewArtRight,
@@ -1096,6 +1105,29 @@ void ColorFacetElement::on_pane_header_context_menu(size_t pane_idx, POINT scree
     AppendMenuW(sort_menu, MF_STRING | (pc.sort_descending ? MF_CHECKED : 0), kSortDesc, L"Descending");
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sort_menu), L"Sort By");
 
+    // Group By submenu
+    const bool grp_active = (pc.group_style != GroupStyle::None && !pc.group_pattern.empty());
+    HMENU grp_menu = CreatePopupMenu();
+    AppendMenuW(grp_menu, MF_STRING | (!grp_active ? MF_CHECKED : 0), kGroupNone, L"None");
+    AppendMenuW(grp_menu, MF_SEPARATOR, 0, nullptr);
+    for (size_t i = 0; i < group_presets.size(); ++i) {
+        UINT flags = MF_STRING | (grp_active && pc.group_pattern == group_presets[i].pattern ? MF_CHECKED : 0);
+        AppendMenuW(grp_menu, flags, kGroupPresetBase + i, utf8_to_wide(group_presets[i].name).c_str());
+    }
+    AppendMenuW(grp_menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(grp_menu, MF_STRING, kGroupCustom, L"Custom Group Pattern...");
+    AppendMenuW(grp_menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(grp_menu, MF_STRING | (grp_active ? 0 : MF_GRAYED) | (grp_active && pc.group_style == GroupStyle::Sections ? MF_CHECKED : 0),
+        kGroupStyleSections, L"Style: Sections (Headers)");
+    AppendMenuW(grp_menu, MF_STRING | (grp_active ? 0 : MF_GRAYED) | (grp_active && pc.group_style == GroupStyle::Stacks ? MF_CHECKED : 0),
+        kGroupStyleStacks, L"Style: Cover Stacks (Unfold)");
+    AppendMenuW(grp_menu, MF_STRING | (grp_active ? 0 : MF_GRAYED) | (pc.group_sort_descending ? MF_CHECKED : 0),
+        kGroupSortDesc, L"Sort Groups Descending");
+    AppendMenuW(grp_menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(grp_menu, MF_STRING | (grp_active ? 0 : MF_GRAYED), kGroupExpandAll, L"Expand All");
+    AppendMenuW(grp_menu, MF_STRING | (grp_active ? 0 : MF_GRAYED), kGroupCollapseAll, L"Collapse All");
+    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(grp_menu), L"Group By");
+
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (pc.show_all_item ? MF_CHECKED : 0), kToggleAllRow, L"Show \"All\" Summary Item");
     AppendMenuW(menu, MF_STRING | (pc.show_stats_column ? MF_CHECKED : 0), kToggleStats, L"Show Track Count / Duration");
@@ -1145,12 +1177,54 @@ void ColorFacetElement::on_pane_header_context_menu(size_t pane_idx, POINT scree
         return;
     }
 
+    if (cmd >= kGroupPresetBase && cmd < kGroupPresetBase + static_cast<int>(group_presets.size())) {
+        const auto& gp = group_presets[cmd - kGroupPresetBase];
+        pc.group_pattern = gp.pattern;
+        if (pc.group_style == GroupStyle::None) {
+            pc.group_style = gp.default_style;
+        }
+        cascade_from_pane(pane_idx, true);
+        return;
+    }
+
     switch (cmd) {
         case kCustomPattern:
             if (show_custom_pattern_dialog(pc)) {
                 cascade_from_pane(pane_idx, false);
             }
             break;
+        case kGroupNone:
+            pc.group_style = GroupStyle::None;
+            pc.group_pattern.clear();
+            cascade_from_pane(pane_idx, true);
+            return;
+        case kGroupCustom:
+            if (show_custom_group_dialog(pc)) {
+                cascade_from_pane(pane_idx, true);
+            }
+            return;
+        case kGroupStyleSections:
+            if (!pc.group_pattern.empty()) {
+                pc.group_style = GroupStyle::Sections;
+                m_panes[pane_idx]->rebuild_grouping();
+            }
+            return;
+        case kGroupStyleStacks:
+            if (!pc.group_pattern.empty()) {
+                pc.group_style = GroupStyle::Stacks;
+                m_panes[pane_idx]->rebuild_grouping();
+            }
+            return;
+        case kGroupSortDesc:
+            pc.group_sort_descending = !pc.group_sort_descending;
+            m_panes[pane_idx]->rebuild_grouping();
+            return;
+        case kGroupExpandAll:
+            m_panes[pane_idx]->expand_all_groups();
+            return;
+        case kGroupCollapseAll:
+            m_panes[pane_idx]->collapse_all_groups();
+            return;
         case kViewText:       pc.view_mode = ViewMode::Text;            m_panes[pane_idx]->invalidate(); break;
         case kViewArtBottom:  pc.view_mode = ViewMode::ArtBottomLabels; m_panes[pane_idx]->invalidate(); break;
         case kViewArtRight:   pc.view_mode = ViewMode::ArtRightLabels;  m_panes[pane_idx]->invalidate(); break;
@@ -1426,6 +1500,167 @@ bool ColorFacetElement::show_custom_pattern_dialog(PaneConfig& cfg) {
         cfg.title = st.title.empty() ? wide_to_utf8(st.pattern) : wide_to_utf8(st.title);
         cfg.pattern = wide_to_utf8(st.pattern);
         cfg.subtitle_pattern = wide_to_utf8(st.subtitle);
+        return true;
+    }
+    return false;
+}
+
+bool ColorFacetElement::show_custom_group_dialog(PaneConfig& cfg) {
+    static ATOM dlg_atom = 0;
+    if (!dlg_atom) {
+        WNDCLASSEXW wc = {};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = &pattern_dlg_proc;
+        wc.hInstance = core_api::get_my_instance();
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = nullptr;
+        wc.lpszClassName = kDialogClassName;
+        dlg_atom = RegisterClassExW(&wc);
+    }
+
+    HWND owner = GetAncestor(m_hwnd, GA_ROOT);
+    UINT dpi = GetDpiForWindow(owner ? owner : m_hwnd);
+    if (dpi < 96) dpi = 96;
+    auto S = [dpi](int dips) -> int { return MulDiv(dips, static_cast<int>(dpi), 96); };
+
+    PatternDialogState st;
+    st.pattern = utf8_to_wide(cfg.group_pattern.empty() ? "%album artist%" : cfg.group_pattern);
+    st.is_dark = m_theme.is_dark;
+    if (st.is_dark) {
+        st.bg_color = RGB(32, 32, 32);
+        st.edit_bg_color = RGB(48, 48, 48);
+        st.text_color = RGB(240, 240, 240);
+    } else {
+        st.bg_color = GetSysColor(COLOR_BTNFACE);
+        st.edit_bg_color = GetSysColor(COLOR_WINDOW);
+        st.text_color = GetSysColor(COLOR_WINDOWTEXT);
+    }
+    st.bg_brush = CreateSolidBrush(st.bg_color);
+    st.edit_brush = CreateSolidBrush(st.edit_bg_color);
+
+    st.ui_font = CreateFontW(
+        -MulDiv(10, static_cast<int>(dpi), 72), 0, 0, 0, FW_NORMAL,
+        FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+        CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    st.mono_font = CreateFontW(
+        -MulDiv(10, static_cast<int>(dpi), 72), 0, 0, 0, FW_NORMAL,
+        FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+        CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+
+    const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+    const DWORD ex_style = WS_EX_DLGMODALFRAME;
+    const int client_w = S(540);
+    const int client_h = S(156);
+
+    RECT wr = { 0, 0, client_w, client_h };
+    AdjustWindowRectExForDpi(&wr, style, FALSE, ex_style, dpi);
+    int win_w = wr.right - wr.left;
+    int win_h = wr.bottom - wr.top;
+
+    RECT orc = {};
+    GetWindowRect(owner ? owner : m_hwnd, &orc);
+    int x = (orc.left + orc.right - win_w) / 2;
+    int y = (orc.top + orc.bottom - win_h) / 2;
+
+    HMONITOR mon = MonitorFromWindow(owner ? owner : m_hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi = { sizeof(mi) };
+    if (GetMonitorInfoW(mon, &mi)) {
+        x = std::clamp<int>(x, mi.rcWork.left, std::max<int>(mi.rcWork.left, mi.rcWork.right - win_w));
+        y = std::clamp<int>(y, mi.rcWork.top, std::max<int>(mi.rcWork.top, mi.rcWork.bottom - win_h));
+    }
+
+    HWND dlg = CreateWindowExW(
+        ex_style, kDialogClassName, L"Custom Group By Pattern", style,
+        x, y, win_w, win_h, owner, nullptr, core_api::get_my_instance(), &st);
+
+    if (!dlg) {
+        if (st.ui_font) DeleteObject(st.ui_font);
+        if (st.mono_font) DeleteObject(st.mono_font);
+        if (st.bg_brush) DeleteObject(st.bg_brush);
+        if (st.edit_brush) DeleteObject(st.edit_brush);
+        return false;
+    }
+
+    if (st.is_dark) {
+        BOOL dark = TRUE;
+        DwmSetWindowAttribute(dlg, 20, &dark, sizeof(dark));
+    }
+
+    auto make_ctrl = [&](const wchar_t* cls, const wchar_t* txt, DWORD cstyle, DWORD cex,
+                         int cx, int cy, int cw, int ch, int id, HFONT font) {
+        HWND hw = CreateWindowExW(cex, cls, txt, WS_CHILD | WS_VISIBLE | cstyle,
+            S(cx), S(cy), S(cw), S(ch), dlg,
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), core_api::get_my_instance(), nullptr);
+        SendMessageW(hw, WM_SETFONT, reinterpret_cast<WPARAM>(font), FALSE);
+        return hw;
+    };
+
+    const int margin = 20;
+    const int field_w = 540 - margin * 2;
+    int cy = 18;
+    make_ctrl(L"STATIC", L"Group By Pattern (e.g. %album artist%, $mul($div($year(%date%),10),10)s, %genre%):",
+        0, 0, margin, cy, field_w, 20, 0, st.ui_font);
+    cy += 26;
+    st.edit_pattern = make_ctrl(L"EDIT", st.pattern.c_str(), ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE,
+        margin, cy, field_w, 28, 102, st.mono_font ? st.mono_font : st.ui_font);
+    cy += 52;
+
+    const int btn_w = 96;
+    const int btn_h = 30;
+    HWND btn_ok = make_ctrl(L"BUTTON", L"OK", BS_DEFPUSHBUTTON | WS_TABSTOP, 0,
+        540 - margin - btn_w * 2 - 10, cy, btn_w, btn_h, IDOK, st.ui_font);
+    HWND btn_cancel = make_ctrl(L"BUTTON", L"Cancel", BS_PUSHBUTTON | WS_TABSTOP, 0,
+        540 - margin - btn_w, cy, btn_w, btn_h, IDCANCEL, st.ui_font);
+
+    LPARAM edit_pad = MAKELPARAM(S(6), S(6));
+    SendMessageW(st.edit_pattern, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, edit_pad);
+    if (st.is_dark) {
+        SetWindowTheme(st.edit_pattern, L"DarkMode_CFD", nullptr);
+        SetWindowTheme(btn_ok, L"DarkMode_Explorer", nullptr);
+        SetWindowTheme(btn_cancel, L"DarkMode_Explorer", nullptr);
+    }
+
+    if (owner) EnableWindow(owner, FALSE);
+    SetFocus(st.edit_pattern);
+    SendMessageW(st.edit_pattern, EM_SETSEL, 0, -1);
+
+    MSG msg;
+    while (!st.done && GetMessageW(&msg, nullptr, 0, 0)) {
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
+            SendMessageW(dlg, WM_COMMAND, IDOK, 0);
+            continue;
+        }
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+            SendMessageW(dlg, WM_COMMAND, IDCANCEL, 0);
+            continue;
+        }
+        if (!IsDialogMessageW(dlg, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    if (owner) {
+        EnableWindow(owner, TRUE);
+        SetForegroundWindow(owner);
+    }
+
+    if (st.ui_font) DeleteObject(st.ui_font);
+    if (st.mono_font) DeleteObject(st.mono_font);
+    if (st.bg_brush) DeleteObject(st.bg_brush);
+    if (st.edit_brush) DeleteObject(st.edit_brush);
+
+    if (st.accepted) {
+        std::string pat = wide_to_utf8(st.pattern);
+        if (pat.empty()) {
+            cfg.group_pattern.clear();
+            cfg.group_style = GroupStyle::None;
+        } else {
+            cfg.group_pattern = std::move(pat);
+            if (cfg.group_style == GroupStyle::None) {
+                cfg.group_style = GroupStyle::Sections;
+            }
+        }
         return true;
     }
     return false;

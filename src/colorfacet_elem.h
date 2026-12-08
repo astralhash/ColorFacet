@@ -63,6 +63,7 @@ private:
 
     int hit_test_splitter(int x_px, int y_px) const;
     bool show_custom_pattern_dialog(PaneConfig& cfg);
+    bool show_custom_group_dialog(PaneConfig& cfg);
 
     static constexpr UINT_PTR kTimerSearch = 1;
     static constexpr UINT_PTR kTimerLibraryRefresh = 2;
