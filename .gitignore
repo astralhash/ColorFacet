@@ -1,0 +1,20 @@
+# Build outputs
+build/
+out/
+*.obj
+*.pdb
+*.ilk
+*.lib
+*.exp
+*.dll
+
+# Downloaded foobar2000 SDK
+sdk/
+SDK-*.7z
+
+# IDE / OS
+.vs/
+*.user
+*.suo
+.DS_Store
+Thumbs.db
