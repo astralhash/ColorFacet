@@ -138,6 +138,7 @@ private:
 
     LayoutMetrics compute_base_metrics() const;
     void rebuild_sections();
+    void update_auto_expanded_stack();
     void rebuild_visual_rows();
     LayoutMetrics compute_layout() const;
     void update_scrollbar();
@@ -194,6 +195,7 @@ private:
     float m_total_h = 0.0f;
     std::unordered_set<std::wstring> m_collapsed_sections;
     std::unordered_set<std::wstring> m_expanded_stacks;
+    std::wstring m_auto_expanded_stack;
 
     int m_anchor_idx = -1;
     int m_focus_idx = -1;

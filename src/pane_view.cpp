@@ -161,6 +161,7 @@ void PaneView::set_groups(std::vector<FacetGroup>&& groups, bool preserve_select
     }
 
     rebuild_sections();
+    update_auto_expanded_stack();
     rebuild_visual_rows();
 
     // Clamp scroll
@@ -203,6 +204,7 @@ void PaneView::on_layout_changed() {
 
 void PaneView::rebuild_grouping() {
     rebuild_sections();
+    update_auto_expanded_stack();
     rebuild_visual_rows();
     LayoutMetrics lm = compute_layout();
     float max_scroll = std::max(0.0f, lm.total_h - lm.content_h);
@@ -216,6 +218,7 @@ void PaneView::expand_all_groups() {
     if (m_config->group_style == GroupStyle::Sections) {
         m_collapsed_sections.clear();
     } else if (m_config->group_style == GroupStyle::Stacks) {
+        m_auto_expanded_stack.clear();
         for (const auto& s : m_sections) {
             if (!s.is_all_section && s.item_indices.size() > 1) {
                 m_expanded_stacks.insert(s.key);
@@ -517,6 +520,7 @@ void PaneView::toggle_stack_unfold(int section_idx) {
         // Auto-close any other unfolded stack so only one stack is unfolded at a time
         m_expanded_stacks.clear();
         m_expanded_stacks.insert(sec.key);
+        m_auto_expanded_stack.clear();
         expanding = true;
     }
     rebuild_visual_rows();
@@ -598,6 +602,40 @@ void PaneView::rebuild_sections() {
     }
     for (auto& sec : normal_sections) {
         m_sections.push_back(std::move(sec));
+    }
+}
+
+void PaneView::update_auto_expanded_stack() {
+    std::wstring single_stack_key;
+    if (is_grouping_active() && m_config->group_style == GroupStyle::Stacks) {
+        const DisplaySection* only_normal = nullptr;
+        size_t normal_count = 0;
+        for (const auto& sec : m_sections) {
+            if (sec.is_all_section) continue;
+            ++normal_count;
+            only_normal = &sec;
+            if (normal_count > 1) break;
+        }
+        if (normal_count == 1 && only_normal && only_normal->item_indices.size() > 1) {
+            single_stack_key = only_normal->key;
+        }
+    }
+
+    if (!single_stack_key.empty()) {
+        if (single_stack_key != m_auto_expanded_stack) {
+            if (!m_auto_expanded_stack.empty()) {
+                m_expanded_stacks.erase(m_auto_expanded_stack);
+            }
+            if (m_expanded_stacks.count(single_stack_key) == 0) {
+                m_expanded_stacks.insert(single_stack_key);
+                m_auto_expanded_stack = std::move(single_stack_key);
+            } else {
+                m_auto_expanded_stack.clear();
+            }
+        }
+    } else if (!m_auto_expanded_stack.empty()) {
+        m_expanded_stacks.erase(m_auto_expanded_stack);
+        m_auto_expanded_stack.clear();
     }
 }
 
