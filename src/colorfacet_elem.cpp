@@ -279,12 +279,34 @@ bool ColorFacetElement::pretranslate_message(MSG* p_msg) {
     if (!IsWindowVisible(m_hwnd) || !IsWindowEnabled(m_hwnd)) return false;
 
     if (p_msg->message == WM_KEYDOWN) {
-        if (p_msg->wParam == VK_F3 &&
-            (GetKeyState(VK_CONTROL) & 0x8000) == 0 &&
-            (GetKeyState(VK_MENU) & 0x8000) == 0 &&
-            (GetKeyState(VK_SHIFT) & 0x8000) == 0) {
+        bool ctrl  = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        bool alt   = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+
+        if (p_msg->wParam == VK_F3 && !ctrl && !alt && !shift) {
             if (p_msg->hwnd == m_hwnd || IsChild(m_hwnd, p_msg->hwnd)) {
                 focus_search_bar(false);
+                return true;
+            }
+        }
+        if (p_msg->wParam == VK_TAB && !ctrl && !alt && m_panes.size() > 1) {
+            for (size_t i = 0; i < m_panes.size(); ++i) {
+                if (p_msg->hwnd == m_panes[i]->hwnd()) {
+                    size_t next = shift
+                        ? (i + m_panes.size() - 1) % m_panes.size()
+                        : (i + 1) % m_panes.size();
+                    SetFocus(m_panes[next]->hwnd());
+                    m_panes[next]->focus_first_item_if_unfocused();
+                    return true;
+                }
+            }
+            if (p_msg->hwnd == m_hwnd || p_msg->hwnd == m_search_edit) {
+                if (p_msg->hwnd == m_search_edit) {
+                    sync_search_filter_from_edit(false);
+                }
+                size_t next = shift ? (m_panes.size() - 1) : 0;
+                SetFocus(m_panes[next]->hwnd());
+                m_panes[next]->focus_first_item_if_unfocused();
                 return true;
             }
         }
@@ -1134,7 +1156,6 @@ void ColorFacetElement::on_pane_item_context_menu(size_t pane_idx, POINT screen_
         kCmdAddCurrent,
         kCmdSendNew,
         kCmdQueue,
-        kCmdDownloadArt,
         kCmdCtxBase = 100,
         kCmdCtxMax = 10000
     };
@@ -1153,10 +1174,6 @@ void ColorFacetElement::on_pane_item_context_menu(size_t pane_idx, POINT screen_
     AppendMenuW(menu, MF_STRING, kCmdAddCurrent, L"Add to Current Playlist");
     AppendMenuW(menu, MF_STRING, kCmdSendNew, L"Send to New Playlist");
     AppendMenuW(menu, MF_STRING, kCmdQueue, L"Add to Playback Queue");
-    if (artwork_downloader_api::tryGet().is_valid()) {
-        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING, kCmdDownloadArt, L"Download Missing Artwork");
-    }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
     auto cm = contextmenu_manager::g_create();
@@ -1192,23 +1209,6 @@ void ColorFacetElement::on_pane_item_context_menu(size_t pane_idx, POINT screen_
         pm->set_active_playlist(idx);
     } else if (cmd == kCmdQueue) {
         add_tracks_to_queue(selected);
-    } else if (cmd == kCmdDownloadArt) {
-        if (auto dl = artwork_downloader_api::tryGet(); dl.is_valid()) {
-            const auto& groups = m_panes[pane_idx]->groups();
-            const auto& sel = m_panes[pane_idx]->selection();
-            ArtType at = m_config.panes[pane_idx].art_type;
-            if (at != ArtType::FrontCover && at != ArtType::Artist) at = ArtType::FrontCover;
-            for (size_t i = 0; i < groups.size() && i < sel.size(); ++i) {
-                if (!sel[i] || groups[i].is_all_row || groups[i].tracks.get_count() == 0) continue;
-                ArtworkDownloadItem dreq;
-                dreq.art_key = groups[i].art_key.c_str();
-                dreq.track = groups[i].tracks[0];
-                dreq.art_type = at;
-                dreq.manual = true;
-                dreq.notify_hwnd = m_panes[pane_idx]->hwnd();
-                dl->enqueue_download(dreq);
-            }
-        }
     } else if (cmd >= kCmdCtxBase && cmd < kCmdCtxMax) {
         cm->execute_by_id(static_cast<unsigned>(cmd - kCmdCtxBase));
     }
@@ -1270,9 +1270,7 @@ void ColorFacetElement::on_pane_header_context_menu(size_t pane_idx, POINT scree
         kDblSendCurrent,
         kDblAddCurrent,
         kDblSendNewPlay,
-        kDownloadPaneArt = 280,
-        kOpenDownloaderWnd,
-        kOpenPreferences,
+        kOpenPreferences = 280,
     };
 
     HMENU menu = CreatePopupMenu();
@@ -1359,7 +1357,9 @@ void ColorFacetElement::on_pane_header_context_menu(size_t pane_idx, POINT scree
 
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (pc.show_all_item ? MF_CHECKED : 0), kToggleAllRow, L"Show \"All\" Summary Item");
-    AppendMenuW(menu, MF_STRING | (pc.show_stats_column ? MF_CHECKED : 0), kToggleStats, L"Show Track Count / Duration");
+    if (pc.view_mode == ViewMode::Text) {
+        AppendMenuW(menu, MF_STRING | (pc.show_stats_column ? MF_CHECKED : 0), kToggleStats, L"Show Track Count / Duration");
+    }
 
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (m_config.panes.size() >= 8 ? MF_GRAYED : 0), kAddPaneRight, L"Add Pane to Right");
@@ -1399,10 +1399,6 @@ void ColorFacetElement::on_pane_header_context_menu(size_t pane_idx, POINT scree
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(dbl_menu), L"Double-Click Action");
 
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    if (artwork_downloader_api::tryGet().is_valid()) {
-        AppendMenuW(menu, MF_STRING, kDownloadPaneArt, L"Download Missing Artwork for This Pane");
-        AppendMenuW(menu, MF_STRING, kOpenDownloaderWnd, L"Artwork Downloader Window...");
-    }
     AppendMenuW(menu, MF_STRING, kOpenPreferences, L"ColorFacet Preferences...");
 
     int cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen_pt.x, screen_pt.y, m_hwnd, nullptr);
@@ -1531,35 +1527,6 @@ void ColorFacetElement::on_pane_header_context_menu(size_t pane_idx, POINT scree
         case kDblSendCurrent:  m_config.double_click_action = gs.double_click_action = DoubleClickAction::SendToCurrentPlaylist; set_general_settings(gs); break;
         case kDblAddCurrent:   m_config.double_click_action = gs.double_click_action = DoubleClickAction::AddToCurrentPlaylist; set_general_settings(gs); break;
         case kDblSendNewPlay:  m_config.double_click_action = gs.double_click_action = DoubleClickAction::SendToNewPlaylistAndPlay; set_general_settings(gs); break;
-        case kDownloadPaneArt: {
-            if (auto dl = artwork_downloader_api::tryGet(); dl.is_valid()) {
-                const auto& groups = m_panes[pane_idx]->groups();
-                ArtType at = pc.art_type;
-                if (at != ArtType::FrontCover && at != ArtType::Artist) at = ArtType::FrontCover;
-                std::vector<ArtworkDownloadItem> batch;
-                batch.reserve(groups.size());
-                for (const auto& g : groups) {
-                    if (g.is_all_row || g.tracks.get_count() == 0) continue;
-                    ArtworkDownloadItem dreq;
-                    dreq.art_key = g.art_key.c_str();
-                    dreq.track = g.tracks[0];
-                    dreq.art_type = at;
-                    dreq.manual = true;
-                    dreq.skip_if_present = true;
-                    dreq.notify_hwnd = m_panes[pane_idx]->hwnd();
-                    batch.push_back(std::move(dreq));
-                }
-                if (!batch.empty()) {
-                    dl->enqueue_batch(batch.data(), batch.size());
-                }
-            }
-            break;
-        }
-        case kOpenDownloaderWnd:
-            if (auto dl = artwork_downloader_api::tryGet(); dl.is_valid()) {
-                dl->show_downloader_window();
-            }
-            break;
         case kOpenPreferences:
             ui_control::get()->show_preferences(guid_colorfacet_prefs);
             break;

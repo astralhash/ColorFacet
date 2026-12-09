@@ -195,7 +195,7 @@ static service_factory_single_t<artwork_downloader_api_impl> g_artwork_downloade
 
 // --- Standalone track context menu (works anywhere in foobar2000, with or without ColorFacet) ---
 static contextmenu_group_popup_factory g_ctx_group_art_dl(
-    guid_ctx_group_art_dl, contextmenu_groups::root, "ColorFacet Artwork Downloader", 0);
+    guid_ctx_group_art_dl, contextmenu_groups::root, "Artwork Downloader", 0);
 
 class ArtDownloaderContextMenu : public contextmenu_item_simple {
 public:
