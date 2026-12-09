@@ -1,11 +1,9 @@
 #pragma once
 #include "pch.h"
-#include "facet_config.h"
+#include "art_downloader_service.h"
 #include "downloader_config.h"
 
 namespace colorfacet {
-
-constexpr UINT WM_APP_DOWNLOAD_PROGRESS = WM_APP + 102;
 
 struct DownloadRequest {
     std::string art_key;         // Representative track path (cache key)

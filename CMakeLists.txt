@@ -48,12 +48,9 @@ target_link_libraries(foobar2000_component_client PUBLIC foobar2000_SDK)
 # --- foo_colorfacet component DLL ---
 add_library(foo_colorfacet SHARED
     src/main.cpp
+    src/colorfacet_config.cpp
     src/facet_model.cpp
     src/art_cache.cpp
-    src/art_downloader.cpp
-    src/downloader_config.cpp
-    src/downloader_window.cpp
-    src/match_picker.cpp
     src/preferences_page.cpp
     src/pane_view.cpp
     src/colorfacet_elem.cpp
@@ -85,5 +82,44 @@ target_link_libraries(foo_colorfacet PRIVATE
 set_target_properties(foo_colorfacet PROPERTIES
     PREFIX ""
     OUTPUT_NAME "foo_colorfacet"
+    SUFFIX ".dll"
+)
+
+# --- foo_colorfacet_art standalone Artwork Downloader component DLL ---
+add_library(foo_colorfacet_art SHARED
+    src/art_downloader_main.cpp
+    src/downloader_config.cpp
+    src/art_downloader.cpp
+    src/downloader_window.cpp
+    src/match_picker.cpp
+    src/downloader_prefs_page.cpp
+)
+
+target_include_directories(foo_colorfacet_art PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${SDK_ROOT}"
+    "${SDK_ROOT}/foobar2000"
+)
+
+target_link_libraries(foo_colorfacet_art PRIVATE
+    foobar2000_component_client
+    foobar2000_SDK
+    pfc
+    "${SDK_ROOT}/foobar2000/shared/shared-x64.lib"
+    d2d1
+    dwrite
+    windowscodecs
+    comctl32
+    uxtheme
+    dwmapi
+    ole32
+    shlwapi
+    gdi32
+    user32
+)
+
+set_target_properties(foo_colorfacet_art PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "foo_colorfacet_art"
     SUFFIX ".dll"
 )

@@ -1,7 +1,6 @@
 #include "pch.h"
 #include "colorfacet_elem.h"
-#include "art_downloader.h"
-#include "downloader_config.h"
+#include "colorfacet_config.h"
 
 namespace colorfacet {
 
@@ -204,7 +203,9 @@ bool ColorFacetElement::create_window(HWND parent) {
         core_api::get_my_instance(),
         nullptr);
 
-    ArtDownloader::get().register_listener(m_hwnd);
+    if (auto dl = artwork_downloader_api::tryGet(); dl.is_valid()) {
+        dl->register_progress_listener(m_hwnd);
+    }
     update_theme();
     rebuild_panes();
     reload_library();
@@ -521,8 +522,8 @@ LRESULT ColorFacetElement::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                     wchar_t buf[160];
                     swprintf_s(buf, L"Downloading artwork: %zu / %zu (%zu saved) \u2014 ",
                         m_dl_progress.completed, m_dl_progress.total, m_dl_progress.saved);
-                    txt = buf + utf8_to_wide(m_dl_progress.current_item);
-                } else if (m_dl_progress.current_item == "Cancelled") {
+                    txt = buf + utf8_to_wide(m_dl_current_item);
+                } else if (m_dl_current_item == "Cancelled") {
                     wchar_t buf[160];
                     swprintf_s(buf, L"Artwork download cancelled (%zu / %zu, %zu saved)",
                         m_dl_progress.completed, m_dl_progress.total, m_dl_progress.saved);
@@ -574,7 +575,9 @@ LRESULT ColorFacetElement::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (id == kIdDlStopBtn && code == BN_CLICKED) {
                 if (m_dl_progress.active) {
-                    ArtDownloader::get().cancel_all();
+                    if (auto dl = artwork_downloader_api::tryGet(); dl.is_valid()) {
+                        dl->cancel_all();
+                    }
                 } else {
                     KillTimer(m_hwnd, kTimerHideDlBar);
                     m_show_dl_bar = false;
@@ -583,7 +586,9 @@ LRESULT ColorFacetElement::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             if (id == kIdDlDetailsBtn && code == BN_CLICKED) {
-                show_artwork_downloader_window();
+                if (auto dl = artwork_downloader_api::tryGet(); dl.is_valid()) {
+                    dl->show_downloader_window();
+                }
                 return 0;
             }
             break;
@@ -674,7 +679,9 @@ LRESULT ColorFacetElement::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             break;
         }
         case WM_DESTROY:
-            ArtDownloader::get().unregister_listener(m_hwnd);
+            if (auto dl = artwork_downloader_api::tryGet(); dl.is_valid()) {
+                dl->unregister_progress_listener(m_hwnd);
+            }
             KillTimer(m_hwnd, kTimerSearch);
             KillTimer(m_hwnd, kTimerLibraryRefresh);
             KillTimer(m_hwnd, kTimerHideDlBar);
@@ -898,8 +905,12 @@ void ColorFacetElement::cascade_from_pane(size_t start_pane, bool preserve_selec
 }
 
 void ColorFacetElement::on_download_progress() {
+    auto dl = artwork_downloader_api::tryGet();
+    if (!dl.is_valid()) return;
     size_t prev_found = m_dl_progress.found;
-    m_dl_progress = ArtDownloader::get().get_progress();
+    pfc::string8 cur_item;
+    dl->get_progress(m_dl_progress, cur_item);
+    m_dl_current_item = cur_item.c_str();
     bool was_shown = m_show_dl_bar;
 
     if (m_dl_progress.found != prev_found) {
@@ -1142,8 +1153,10 @@ void ColorFacetElement::on_pane_item_context_menu(size_t pane_idx, POINT screen_
     AppendMenuW(menu, MF_STRING, kCmdAddCurrent, L"Add to Current Playlist");
     AppendMenuW(menu, MF_STRING, kCmdSendNew, L"Send to New Playlist");
     AppendMenuW(menu, MF_STRING, kCmdQueue, L"Add to Playback Queue");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, kCmdDownloadArt, L"Download Missing Artwork");
+    if (artwork_downloader_api::tryGet().is_valid()) {
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, kCmdDownloadArt, L"Download Missing Artwork");
+    }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
     auto cm = contextmenu_manager::g_create();
@@ -1180,19 +1193,21 @@ void ColorFacetElement::on_pane_item_context_menu(size_t pane_idx, POINT screen_
     } else if (cmd == kCmdQueue) {
         add_tracks_to_queue(selected);
     } else if (cmd == kCmdDownloadArt) {
-        const auto& groups = m_panes[pane_idx]->groups();
-        const auto& sel = m_panes[pane_idx]->selection();
-        ArtType at = m_config.panes[pane_idx].art_type;
-        if (at != ArtType::FrontCover && at != ArtType::Artist) at = ArtType::FrontCover;
-        for (size_t i = 0; i < groups.size() && i < sel.size(); ++i) {
-            if (!sel[i] || groups[i].is_all_row || groups[i].tracks.get_count() == 0) continue;
-            DownloadRequest dreq;
-            dreq.art_key = groups[i].art_key;
-            dreq.track = groups[i].tracks[0];
-            dreq.art_type = at;
-            dreq.manual = true;
-            dreq.notify_hwnd = m_panes[pane_idx]->hwnd();
-            ArtDownloader::get().enqueue(std::move(dreq));
+        if (auto dl = artwork_downloader_api::tryGet(); dl.is_valid()) {
+            const auto& groups = m_panes[pane_idx]->groups();
+            const auto& sel = m_panes[pane_idx]->selection();
+            ArtType at = m_config.panes[pane_idx].art_type;
+            if (at != ArtType::FrontCover && at != ArtType::Artist) at = ArtType::FrontCover;
+            for (size_t i = 0; i < groups.size() && i < sel.size(); ++i) {
+                if (!sel[i] || groups[i].is_all_row || groups[i].tracks.get_count() == 0) continue;
+                ArtworkDownloadItem dreq;
+                dreq.art_key = groups[i].art_key.c_str();
+                dreq.track = groups[i].tracks[0];
+                dreq.art_type = at;
+                dreq.manual = true;
+                dreq.notify_hwnd = m_panes[pane_idx]->hwnd();
+                dl->enqueue_download(dreq);
+            }
         }
     } else if (cmd >= kCmdCtxBase && cmd < kCmdCtxMax) {
         cm->execute_by_id(static_cast<unsigned>(cmd - kCmdCtxBase));
@@ -1384,8 +1399,10 @@ void ColorFacetElement::on_pane_header_context_menu(size_t pane_idx, POINT scree
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(dbl_menu), L"Double-Click Action");
 
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, kDownloadPaneArt, L"Download Missing Artwork for This Pane");
-    AppendMenuW(menu, MF_STRING, kOpenDownloaderWnd, L"Artwork Downloader Window...");
+    if (artwork_downloader_api::tryGet().is_valid()) {
+        AppendMenuW(menu, MF_STRING, kDownloadPaneArt, L"Download Missing Artwork for This Pane");
+        AppendMenuW(menu, MF_STRING, kOpenDownloaderWnd, L"Artwork Downloader Window...");
+    }
     AppendMenuW(menu, MF_STRING, kOpenPreferences, L"ColorFacet Preferences...");
 
     int cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen_pt.x, screen_pt.y, m_hwnd, nullptr);
@@ -1515,29 +1532,33 @@ void ColorFacetElement::on_pane_header_context_menu(size_t pane_idx, POINT scree
         case kDblAddCurrent:   m_config.double_click_action = gs.double_click_action = DoubleClickAction::AddToCurrentPlaylist; set_general_settings(gs); break;
         case kDblSendNewPlay:  m_config.double_click_action = gs.double_click_action = DoubleClickAction::SendToNewPlaylistAndPlay; set_general_settings(gs); break;
         case kDownloadPaneArt: {
-            const auto& groups = m_panes[pane_idx]->groups();
-            ArtType at = pc.art_type;
-            if (at != ArtType::FrontCover && at != ArtType::Artist) at = ArtType::FrontCover;
-            std::vector<DownloadRequest> batch;
-            batch.reserve(groups.size());
-            for (const auto& g : groups) {
-                if (g.is_all_row || g.tracks.get_count() == 0) continue;
-                DownloadRequest dreq;
-                dreq.art_key = g.art_key;
-                dreq.track = g.tracks[0];
-                dreq.art_type = at;
-                dreq.manual = true;
-                dreq.skip_if_present = true;
-                dreq.notify_hwnd = m_panes[pane_idx]->hwnd();
-                batch.push_back(std::move(dreq));
-            }
-            if (!batch.empty()) {
-                ArtDownloader::get().enqueue_batch(std::move(batch));
+            if (auto dl = artwork_downloader_api::tryGet(); dl.is_valid()) {
+                const auto& groups = m_panes[pane_idx]->groups();
+                ArtType at = pc.art_type;
+                if (at != ArtType::FrontCover && at != ArtType::Artist) at = ArtType::FrontCover;
+                std::vector<ArtworkDownloadItem> batch;
+                batch.reserve(groups.size());
+                for (const auto& g : groups) {
+                    if (g.is_all_row || g.tracks.get_count() == 0) continue;
+                    ArtworkDownloadItem dreq;
+                    dreq.art_key = g.art_key.c_str();
+                    dreq.track = g.tracks[0];
+                    dreq.art_type = at;
+                    dreq.manual = true;
+                    dreq.skip_if_present = true;
+                    dreq.notify_hwnd = m_panes[pane_idx]->hwnd();
+                    batch.push_back(std::move(dreq));
+                }
+                if (!batch.empty()) {
+                    dl->enqueue_batch(batch.data(), batch.size());
+                }
             }
             break;
         }
         case kOpenDownloaderWnd:
-            show_artwork_downloader_window();
+            if (auto dl = artwork_downloader_api::tryGet(); dl.is_valid()) {
+                dl->show_downloader_window();
+            }
             break;
         case kOpenPreferences:
             ui_control::get()->show_preferences(guid_colorfacet_prefs);

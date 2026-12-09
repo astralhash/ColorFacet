@@ -3,7 +3,7 @@
 #include "facet_config.h"
 #include "facet_model.h"
 #include "pane_view.h"
-#include "art_downloader.h"
+#include "art_downloader_service.h"
 
 namespace colorfacet {
 
@@ -100,7 +100,8 @@ private:
     float m_dpi = 96.0f;
 
     bool m_show_dl_bar = false;
-    DownloadProgress m_dl_progress;
+    ArtworkDownloadProgress m_dl_progress;
+    std::string m_dl_current_item;
 
     std::vector<std::unique_ptr<PaneView>> m_panes;
     std::vector<RECT> m_splitter_rects;

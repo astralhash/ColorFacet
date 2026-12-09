@@ -1,7 +1,6 @@
 #include "pch.h"
 #include "art_cache.h"
-#include "art_downloader.h"
-#include "downloader_config.h"
+#include "art_downloader_service.h"
 
 namespace colorfacet {
 
@@ -120,19 +119,19 @@ void ArtCache::worker_loop() {
 
         auto decoded = decode_track_art(wic.Get(), job.track, job.key.art_type, job.key.bucket_px);
 
-        // If no local artwork was found and auto-download is enabled, enqueue a background download
+        // If no local artwork was found and the optional Artwork Downloader component is installed
+        // with auto-download enabled, enqueue a background download.
         if (decoded && decoded->no_art) {
-            DownloaderSettings ds = get_downloader_settings();
-            bool should_dl = (job.key.art_type == ArtType::FrontCover && ds.auto_download_album) ||
-                             (job.key.art_type == ArtType::Artist && ds.auto_download_artist);
-            if (should_dl) {
-                DownloadRequest dreq;
-                dreq.art_key = job.key.path;
-                dreq.track = job.track;
-                dreq.art_type = job.key.art_type;
-                dreq.manual = false;
-                dreq.notify_hwnd = job.notify_hwnd;
-                ArtDownloader::get().enqueue(std::move(dreq));
+            if (auto dl = artwork_downloader_api::tryGet(); dl.is_valid()) {
+                if (dl->is_auto_download_enabled(job.key.art_type)) {
+                    ArtworkDownloadItem dreq;
+                    dreq.art_key = job.key.path.c_str();
+                    dreq.track = job.track;
+                    dreq.art_type = job.key.art_type;
+                    dreq.manual = false;
+                    dreq.notify_hwnd = job.notify_hwnd;
+                    dl->enqueue_download(dreq);
+                }
             }
         }
 
@@ -281,7 +280,11 @@ std::shared_ptr<const DecodedImage> ArtCache::decode_track_art(
             for (wchar_t& c : wp) if (c == L'/') c = L'\\';
             size_t s1 = wp.find_last_of(L'\\');
             if (s1 != std::wstring::npos) {
-                DownloaderSettings ds = get_downloader_settings();
+                pfc::string8 cfg_album_fn = "folder.jpg";
+                pfc::string8 cfg_artist_fn = "artist.jpg";
+                if (auto dl = artwork_downloader_api::tryGet(); dl.is_valid()) {
+                    dl->get_art_filenames(cfg_album_fn, cfg_artist_fn);
+                }
                 std::wstring dir = wp.substr(0, s1);
                 std::wstring parent_dir;
                 size_t s2 = dir.find_last_of(L'\\');
@@ -291,7 +294,7 @@ std::shared_ptr<const DecodedImage> ArtCache::decode_track_art(
 
                 std::vector<std::wstring> candidates;
                 if (art_type == ArtType::FrontCover) {
-                    std::wstring cfg_fn = utf8_to_wide(ds.album_filename.empty() ? "folder.jpg" : ds.album_filename);
+                    std::wstring cfg_fn = utf8_to_wide(cfg_album_fn.is_empty() ? "folder.jpg" : cfg_album_fn.c_str());
                     candidates.push_back(dir + L"\\" + cfg_fn);
                     candidates.push_back(dir + L"\\folder.jpg");
                     candidates.push_back(dir + L"\\cover.jpg");
@@ -304,7 +307,7 @@ std::shared_ptr<const DecodedImage> ArtCache::decode_track_art(
                         candidates.push_back(parent_dir + L"\\cover.jpg");
                     }
                 } else {
-                    std::wstring cfg_fn = utf8_to_wide(ds.artist_filename.empty() ? "artist.jpg" : ds.artist_filename);
+                    std::wstring cfg_fn = utf8_to_wide(cfg_artist_fn.is_empty() ? "artist.jpg" : cfg_artist_fn.c_str());
                     candidates.push_back(dir + L"\\" + cfg_fn);
                     candidates.push_back(dir + L"\\artist.jpg");
                     candidates.push_back(dir + L"\\artist.png");
@@ -442,5 +445,31 @@ void ArtCache::inject_downloaded_image(
         PostMessageW(notify_hwnd, WM_APP_ART_READY, 0, 0);
     }
 }
+
+namespace {
+
+class artwork_cache_sink_impl : public artwork_cache_sink {
+public:
+    void on_artwork_downloaded(
+        const char* art_key,
+        ArtType art_type,
+        const uint8_t* image_bytes,
+        size_t image_size,
+        const char* saved_dir_prefix,
+        HWND notify_hwnd) override
+    {
+        if (art_key && *art_key && image_bytes && image_size > 0) {
+            std::vector<uint8_t> bytes(image_bytes, image_bytes + image_size);
+            ArtCache::get().inject_downloaded_image(art_key, art_type, bytes, notify_hwnd);
+        }
+        if (saved_dir_prefix && *saved_dir_prefix) {
+            ArtCache::get().invalidate_no_art_for_prefix(saved_dir_prefix, art_type);
+        }
+    }
+};
+
+static service_factory_single_t<artwork_cache_sink_impl> g_artwork_cache_sink;
+
+} // namespace
 
 } // namespace colorfacet

@@ -1,5 +1,6 @@
 #pragma once
 #include "pch.h"
+#include "art_downloader_service.h"
 
 namespace colorfacet {
 
@@ -8,14 +9,6 @@ enum class ViewMode : uint32_t {
     ArtBottomLabels = 1,
     ArtRightLabels = 2,
     ArtNoLabels = 3,
-};
-
-enum class ArtType : uint32_t {
-    FrontCover = 0,
-    Artist = 1,
-    BackCover = 2,
-    Disc = 3,
-    Icon = 4,
 };
 
 enum class SortBy : uint32_t {
@@ -64,17 +57,6 @@ enum class DoubleClickAction : uint32_t {
     AddToLibraryQueue = 4,         // Add to "ColorFacet Playback"
     SendToLibrarySelection = 5,    // Send to "ColorFacet Selection" (& Play)
 };
-
-inline GUID art_type_to_guid(ArtType t) {
-    switch (t) {
-        case ArtType::Artist:    return album_art_ids::artist;
-        case ArtType::BackCover: return album_art_ids::cover_back;
-        case ArtType::Disc:      return album_art_ids::disc;
-        case ArtType::Icon:      return album_art_ids::icon;
-        case ArtType::FrontCover:
-        default:                 return album_art_ids::cover_front;
-    }
-}
 
 struct ColumnPreset {
     const char* name;

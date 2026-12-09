@@ -1,6 +1,6 @@
 #include "pch.h"
 #include "art_downloader.h"
-#include "art_cache.h"
+#include "art_downloader_service.h"
 #include <shlwapi.h>
 
 namespace colorfacet {
@@ -425,13 +425,21 @@ void ArtDownloader::apply_manual_selection(const PendingMatchReview& review, siz
             review.track, review.artist, review.art_type, cand.image_bytes, settings, saved_path, save_err);
     }
 
-    ArtCache::get().inject_downloaded_image(review.art_key, review.art_type, cand.image_bytes, review.notify_hwnd);
+    std::string dir_prefix;
     if (saved && !saved_path.empty()) {
         size_t slash = saved_path.find_last_of(L'\\');
         if (slash != std::wstring::npos) {
-            std::string dir_prefix = "file://" + wide_to_utf8(saved_path.substr(0, slash + 1));
-            ArtCache::get().invalidate_no_art_for_prefix(dir_prefix, review.art_type);
+            dir_prefix = "file://" + wide_to_utf8(saved_path.substr(0, slash + 1));
         }
+    }
+    for (auto sink : service_enum_t<artwork_cache_sink>()) {
+        sink->on_artwork_downloaded(
+            review.art_key.c_str(),
+            review.art_type,
+            cand.image_bytes.data(),
+            cand.image_bytes.size(),
+            dir_prefix.empty() ? nullptr : dir_prefix.c_str(),
+            review.notify_hwnd);
     }
 
     {
@@ -964,13 +972,21 @@ void ArtDownloader::process_request(const DownloadRequest& req) {
             saved = save_image_to_folder(req.track, artist, req.art_type, img_bytes, settings, saved_path, save_err);
         }
 
-        ArtCache::get().inject_downloaded_image(req.art_key, req.art_type, img_bytes, req.notify_hwnd);
+        std::string dir_prefix;
         if (saved && !saved_path.empty()) {
             size_t slash = saved_path.find_last_of(L'\\');
             if (slash != std::wstring::npos) {
-                std::string dir_prefix = "file://" + wide_to_utf8(saved_path.substr(0, slash + 1));
-                ArtCache::get().invalidate_no_art_for_prefix(dir_prefix, req.art_type);
+                dir_prefix = "file://" + wide_to_utf8(saved_path.substr(0, slash + 1));
             }
+        }
+        for (auto sink : service_enum_t<artwork_cache_sink>()) {
+            sink->on_artwork_downloaded(
+                req.art_key.c_str(),
+                req.art_type,
+                img_bytes.data(),
+                img_bytes.size(),
+                dir_prefix.empty() ? nullptr : dir_prefix.c_str(),
+                req.notify_hwnd);
         }
 
         {
