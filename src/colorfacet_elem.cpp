@@ -105,7 +105,7 @@ LRESULT CALLBACK pattern_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 } // namespace
 
 ColorFacetElement::ColorFacetElement(ui_element_config::ptr cfg, ui_element_instance_callback_ptr callback)
-    : message_filter_impl_base(WM_CHAR, WM_CHAR)
+    : message_filter_impl_base(WM_KEYDOWN, WM_CHAR)
     , m_callback(callback)
     , m_config(ElementConfig::deserialize(cfg))
 {
@@ -258,14 +258,45 @@ void ColorFacetElement::schedule_library_refresh() {
     }
 }
 
+bool ColorFacetElement::focus_search_bar(bool activate_host) {
+    if (!m_search_edit || !m_hwnd || !IsWindow(m_hwnd)) return false;
+    if (activate_host && m_callback.is_valid()) {
+        m_callback->request_activation(this);
+    }
+    if (!m_config.show_search_bar) {
+        m_config.show_search_bar = true;
+        layout_children();
+    }
+    SetFocus(m_search_edit);
+    int len = GetWindowTextLengthW(m_search_edit);
+    SendMessageW(m_search_edit, EM_SETSEL, len, len);
+    return true;
+}
+
 bool ColorFacetElement::pretranslate_message(MSG* p_msg) {
-    if (!m_hwnd || !p_msg || p_msg->message != WM_CHAR) return false;
+    if (!m_hwnd || !p_msg) return false;
     if (!IsWindowVisible(m_hwnd) || !IsWindowEnabled(m_hwnd)) return false;
-    if (p_msg->hwnd != m_search_edit && (p_msg->hwnd == m_hwnd || IsChild(m_hwnd, p_msg->hwnd))) {
-        wchar_t ch = static_cast<wchar_t>(p_msg->wParam);
-        if (should_start_filter_on_char(ch)) {
-            begin_filter_with_char(ch, p_msg->lParam);
-            return true;
+
+    if (p_msg->message == WM_KEYDOWN) {
+        if (p_msg->wParam == VK_F3 &&
+            (GetKeyState(VK_CONTROL) & 0x8000) == 0 &&
+            (GetKeyState(VK_MENU) & 0x8000) == 0 &&
+            (GetKeyState(VK_SHIFT) & 0x8000) == 0) {
+            if (p_msg->hwnd == m_hwnd || IsChild(m_hwnd, p_msg->hwnd)) {
+                focus_search_bar(false);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    if (p_msg->message == WM_CHAR) {
+        if (p_msg->hwnd != m_search_edit && (p_msg->hwnd == m_hwnd || IsChild(m_hwnd, p_msg->hwnd))) {
+            wchar_t ch = static_cast<wchar_t>(p_msg->wParam);
+            if (should_start_filter_on_char(ch)) {
+                begin_filter_with_char(ch, p_msg->lParam);
+                return true;
+            }
         }
     }
     return false;
@@ -1934,5 +1965,50 @@ public:
 };
 
 static library_viewer_factory_t<ColorFacetLibraryViewer> g_colorfacet_library_viewer;
+
+// --- Default-hidden main menu command so users can bind a custom shortcut in foobar2000 ---
+// {7C3E4A19-2B6F-4D82-A5E1-9F4C0B82D631}
+static constexpr GUID guid_cmd_focus_filter = {
+    0x7c3e4a19, 0x2b6f, 0x4d82, { 0xa5, 0xe1, 0x9f, 0x4c, 0x0b, 0x82, 0xd6, 0x31 }
+};
+
+class ColorFacetSearchMainMenu : public mainmenu_commands {
+public:
+    t_uint32 get_command_count() override { return 1; }
+    GUID get_command(t_uint32) override { return guid_cmd_focus_filter; }
+    void get_name(t_uint32, pfc::string_base& p_out) override {
+        p_out = "ColorFacet: Focus Filter Bar";
+    }
+    bool get_description(t_uint32, pfc::string_base& p_out) override {
+        p_out = "Focuses the ColorFacet filter bar without clearing the current filter.";
+        return true;
+    }
+    GUID get_parent() override { return mainmenu_groups::library; }
+    bool get_display(t_uint32 p_index, pfc::string_base& p_text, t_uint32& p_flags) override {
+        get_name(p_index, p_text);
+        p_flags = flag_defaulthidden;
+        return true;
+    }
+    void execute(t_uint32, service_ptr_t<service_base>) override {
+        HWND focused = GetFocus();
+        for (auto* inst : active_instances()) {
+            HWND h = inst->get_wnd();
+            if (h && focused && (focused == h || IsChild(h, focused))) {
+                if (inst->focus_search_bar(false)) return;
+            }
+        }
+        for (auto* inst : active_instances()) {
+            HWND h = inst->get_wnd();
+            if (h && IsWindowVisible(h)) {
+                if (inst->focus_search_bar(true)) return;
+            }
+        }
+        for (auto* inst : active_instances()) {
+            if (inst->focus_search_bar(true)) return;
+        }
+    }
+};
+
+static mainmenu_commands_factory_t<ColorFacetSearchMainMenu> g_colorfacet_search_mainmenu;
 
 } // namespace colorfacet

@@ -28,6 +28,7 @@ public:
     void notify(const GUID& p_what, t_size p_param1, const void* p_param2, t_size p_param2size) override;
 
     bool bump();
+    bool focus_search_bar(bool activate_host = false);
 
 private:
     // library_callback_v2_dynamic_impl_base
