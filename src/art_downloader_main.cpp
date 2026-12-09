@@ -5,7 +5,7 @@
 
 DECLARE_COMPONENT_VERSION(
     "ColorFacet Artwork Downloader",
-    "1.0.0",
+    "1.0.1",
     "Standalone album cover and artist picture downloader for foobar2000.\n"
     "Downloads missing artwork from iTunes, Deezer, MusicBrainz / Cover Art Archive, and TheAudioDB,\n"
     "with certainty scoring, manual match picker, and optional automatic integration with ColorFacet."

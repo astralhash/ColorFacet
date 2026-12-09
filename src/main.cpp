@@ -3,7 +3,7 @@
 
 DECLARE_COMPONENT_VERSION(
     "ColorFacet",
-    "1.0.0",
+    "1.0.1",
     "Modern 64-bit Facets / ReFacets library browser with album art thumbnails.\n"
     "Supports multi-pane cascading filtering, Text & Album Art views (Bottom/Right/No Labels),\n"
     "Ctrl+Wheel thumbnail zoom, search filtering, dark mode, and full context menus."
