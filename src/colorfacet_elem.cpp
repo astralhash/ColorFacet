@@ -1241,6 +1241,7 @@ void ColorFacetElement::on_pane_header_context_menu(size_t pane_idx, POINT scree
         kArtBack,
         kArtDisc,
         kArtIcon,
+        kThumbAdaptive = 229,
         kThumb64 = 230,
         kThumb96,
         kThumb128,
@@ -1305,18 +1306,21 @@ void ColorFacetElement::on_pane_header_context_menu(size_t pane_idx, POINT scree
 
     // Thumbnail Size submenu
     HMENU sz_menu = CreatePopupMenu();
+    const bool is_adaptive = (pc.fixed_columns == -1);
+    const bool is_sized = (pc.fixed_columns <= 0);
+    AppendMenuW(sz_menu, MF_STRING | (is_adaptive ? MF_CHECKED : 0), kThumbAdaptive, L"Adaptive Fill (Vary Size to Fit Columns)");
+    AppendMenuW(sz_menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(sz_menu, MF_STRING | (is_sized && pc.thumb_size <= 72 ? MF_CHECKED : 0), kThumb64, is_adaptive ? L"Small (~64 px)" : L"Small (64 px)");
+    AppendMenuW(sz_menu, MF_STRING | (is_sized && pc.thumb_size > 72 && pc.thumb_size <= 112 ? MF_CHECKED : 0), kThumb96, is_adaptive ? L"Medium (~96 px)" : L"Medium (96 px)");
+    AppendMenuW(sz_menu, MF_STRING | (is_sized && pc.thumb_size > 112 && pc.thumb_size <= 144 ? MF_CHECKED : 0), kThumb128, is_adaptive ? L"Standard (~128 px)" : L"Standard (128 px)");
+    AppendMenuW(sz_menu, MF_STRING | (is_sized && pc.thumb_size > 144 && pc.thumb_size <= 180 ? MF_CHECKED : 0), kThumb160, is_adaptive ? L"Large (~160 px)" : L"Large (160 px)");
+    AppendMenuW(sz_menu, MF_STRING | (is_sized && pc.thumb_size > 180 && pc.thumb_size <= 228 ? MF_CHECKED : 0), kThumb200, is_adaptive ? L"Extra Large (~200 px)" : L"Extra Large (200 px)");
+    AppendMenuW(sz_menu, MF_STRING | (is_sized && pc.thumb_size > 228 ? MF_CHECKED : 0), kThumb256, is_adaptive ? L"Huge (~256 px)" : L"Huge (256 px)");
+    AppendMenuW(sz_menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(sz_menu, MF_STRING | (pc.fixed_columns == 2 ? MF_CHECKED : 0), kFitCols2, L"Auto-fit 2 per Row");
     AppendMenuW(sz_menu, MF_STRING | (pc.fixed_columns == 3 ? MF_CHECKED : 0), kFitCols3, L"Auto-fit 3 per Row");
     AppendMenuW(sz_menu, MF_STRING | (pc.fixed_columns == 4 ? MF_CHECKED : 0), kFitCols4, L"Auto-fit 4 per Row");
     AppendMenuW(sz_menu, MF_STRING | (pc.fixed_columns == 5 ? MF_CHECKED : 0), kFitCols5, L"Auto-fit 5 per Row");
-    AppendMenuW(sz_menu, MF_SEPARATOR, 0, nullptr);
-    const bool is_px = (pc.fixed_columns == 0);
-    AppendMenuW(sz_menu, MF_STRING | (is_px && pc.thumb_size <= 72 ? MF_CHECKED : 0), kThumb64, L"Small (64 px)");
-    AppendMenuW(sz_menu, MF_STRING | (is_px && pc.thumb_size > 72 && pc.thumb_size <= 112 ? MF_CHECKED : 0), kThumb96, L"Medium (96 px)");
-    AppendMenuW(sz_menu, MF_STRING | (is_px && pc.thumb_size > 112 && pc.thumb_size <= 144 ? MF_CHECKED : 0), kThumb128, L"Standard (128 px)");
-    AppendMenuW(sz_menu, MF_STRING | (is_px && pc.thumb_size > 144 && pc.thumb_size <= 180 ? MF_CHECKED : 0), kThumb160, L"Large (160 px)");
-    AppendMenuW(sz_menu, MF_STRING | (is_px && pc.thumb_size > 180 && pc.thumb_size <= 228 ? MF_CHECKED : 0), kThumb200, L"Extra Large (200 px)");
-    AppendMenuW(sz_menu, MF_STRING | (is_px && pc.thumb_size > 228 ? MF_CHECKED : 0), kThumb256, L"Huge (256 px)");
     AppendMenuW(sz_menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(sz_menu, MF_STRING | MF_GRAYED, 0, L"Tip: Ctrl + Mouse Wheel to zoom");
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sz_menu), L"Thumbnail Size");
@@ -1473,16 +1477,17 @@ void ColorFacetElement::on_pane_header_context_menu(size_t pane_idx, POINT scree
         case kArtBack:        pc.art_type = ArtType::BackCover;  m_panes[pane_idx]->invalidate(); break;
         case kArtDisc:        pc.art_type = ArtType::Disc;       m_panes[pane_idx]->invalidate(); break;
         case kArtIcon:        pc.art_type = ArtType::Icon;       m_panes[pane_idx]->invalidate(); break;
+        case kThumbAdaptive:  pc.fixed_columns = (pc.fixed_columns == -1) ? 0 : -1; m_panes[pane_idx]->invalidate(); break;
         case kFitCols2:       pc.fixed_columns = 2; m_panes[pane_idx]->invalidate(); break;
         case kFitCols3:       pc.fixed_columns = 3; m_panes[pane_idx]->invalidate(); break;
         case kFitCols4:       pc.fixed_columns = 4; m_panes[pane_idx]->invalidate(); break;
         case kFitCols5:       pc.fixed_columns = 5; m_panes[pane_idx]->invalidate(); break;
-        case kThumb64:        pc.fixed_columns = 0; pc.thumb_size = 64;  m_panes[pane_idx]->invalidate(); break;
-        case kThumb96:        pc.fixed_columns = 0; pc.thumb_size = 96;  m_panes[pane_idx]->invalidate(); break;
-        case kThumb128:       pc.fixed_columns = 0; pc.thumb_size = 128; m_panes[pane_idx]->invalidate(); break;
-        case kThumb160:       pc.fixed_columns = 0; pc.thumb_size = 160; m_panes[pane_idx]->invalidate(); break;
-        case kThumb200:       pc.fixed_columns = 0; pc.thumb_size = 200; m_panes[pane_idx]->invalidate(); break;
-        case kThumb256:       pc.fixed_columns = 0; pc.thumb_size = 256; m_panes[pane_idx]->invalidate(); break;
+        case kThumb64:        if (pc.fixed_columns > 0) pc.fixed_columns = 0; pc.thumb_size = 64;  m_panes[pane_idx]->invalidate(); break;
+        case kThumb96:        if (pc.fixed_columns > 0) pc.fixed_columns = 0; pc.thumb_size = 96;  m_panes[pane_idx]->invalidate(); break;
+        case kThumb128:       if (pc.fixed_columns > 0) pc.fixed_columns = 0; pc.thumb_size = 128; m_panes[pane_idx]->invalidate(); break;
+        case kThumb160:       if (pc.fixed_columns > 0) pc.fixed_columns = 0; pc.thumb_size = 160; m_panes[pane_idx]->invalidate(); break;
+        case kThumb200:       if (pc.fixed_columns > 0) pc.fixed_columns = 0; pc.thumb_size = 200; m_panes[pane_idx]->invalidate(); break;
+        case kThumb256:       if (pc.fixed_columns > 0) pc.fixed_columns = 0; pc.thumb_size = 256; m_panes[pane_idx]->invalidate(); break;
         case kSortName:       pc.sort_by = SortBy::Name;       cascade_from_pane(pane_idx, true); break;
         case kSortTracks:     pc.sort_by = SortBy::TrackCount; cascade_from_pane(pane_idx, true); break;
         case kSortDuration:   pc.sort_by = SortBy::Duration;   cascade_from_pane(pane_idx, true); break;

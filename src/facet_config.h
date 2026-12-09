@@ -85,7 +85,7 @@ struct PaneConfig {
     ViewMode view_mode = ViewMode::Text;
     ArtType art_type = ArtType::FrontCover;
     int thumb_size = 128; // DIPs (48..320)
-    int fixed_columns = 0; // 0 = fixed px (thumb_size), 2..5 = keep N items per row fitting width
+    int fixed_columns = 0; // -1 = adaptive fill around thumb_size, 0 = fixed px, 2..5 = fixed N columns
     SortBy sort_by = SortBy::Name;
     bool sort_descending = false;
     bool show_all_item = true;
@@ -206,7 +206,7 @@ struct ElementConfig {
                 p.view_mode = static_cast<ViewMode>(std::min<uint32_t>(vm, 3));
                 p.art_type = static_cast<ArtType>(std::min<uint32_t>(at, 4));
                 p.thumb_size = std::clamp<int>(ts, 48, 320);
-                p.fixed_columns = (fc >= 2 && fc <= 5) ? fc : 0;
+                p.fixed_columns = (fc == -1 || (fc >= 2 && fc <= 5)) ? fc : 0;
                 p.sort_by = static_cast<SortBy>(std::min<uint32_t>(sb, 4));
                 p.sort_descending = (desc != 0);
                 p.show_all_item = (all != 0);

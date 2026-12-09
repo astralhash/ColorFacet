@@ -704,7 +704,20 @@ PaneView::LayoutMetrics PaneView::compute_base_metrics() const {
     lm.content_h = std::max(1.0f, h - lm.header_h);
 
     const float fixed_thumb = static_cast<float>(std::clamp(m_config->thumb_size, 48, 320));
+    const bool adaptive_size = (m_config->fixed_columns == -1);
     const int fixed_cols = (m_config->fixed_columns >= 2 && m_config->fixed_columns <= 5) ? m_config->fixed_columns : 0;
+
+    auto pick_adaptive_cols = [](float avail, float target_thumb, float gutter) -> int {
+        float ideal_cw = std::max(24.0f, target_thumb + gutter);
+        int c_lo = std::max(1, static_cast<int>(std::floor(avail / ideal_cw)));
+        int c_hi = c_lo + 1;
+        float t_lo = std::max(36.0f, avail / c_lo - gutter);
+        float t_hi = avail / c_hi - gutter;
+        if (t_hi < 36.0f) return c_lo;
+        float err_lo = std::abs(std::log(t_lo / target_thumb));
+        float err_hi = std::abs(std::log(t_hi / target_thumb));
+        return (err_hi <= err_lo) ? c_hi : c_lo;
+    };
 
     switch (m_config->view_mode) {
         case ViewMode::Text:
@@ -718,6 +731,10 @@ PaneView::LayoutMetrics PaneView::compute_base_metrics() const {
             float avail = std::max(40.0f, lm.content_w - 8.0f);
             if (fixed_cols > 0) {
                 lm.cols = fixed_cols;
+                lm.cell_w = avail / lm.cols;
+                lm.thumb = std::clamp(lm.cell_w - 16.0f, 36.0f, 480.0f);
+            } else if (adaptive_size) {
+                lm.cols = pick_adaptive_cols(avail, fixed_thumb, 16.0f);
                 lm.cell_w = avail / lm.cols;
                 lm.thumb = std::clamp(lm.cell_w - 16.0f, 36.0f, 480.0f);
             } else {
@@ -741,6 +758,15 @@ PaneView::LayoutMetrics PaneView::compute_base_metrics() const {
                 lm.cols = fixed_cols;
                 lm.cell_w = avail / lm.cols;
                 lm.thumb = std::clamp(lm.cell_w * 0.38f, 36.0f, 220.0f);
+            } else if (adaptive_size) {
+                float ideal_cw = std::max(fixed_thumb + 150.0f, 210.0f);
+                int c_lo = std::max(1, static_cast<int>(std::floor(avail / ideal_cw)));
+                int c_hi = c_lo + 1;
+                float cw_lo = avail / c_lo;
+                float cw_hi = avail / c_hi;
+                lm.cols = (cw_hi >= 170.0f && std::abs(std::log(cw_hi / ideal_cw)) <= std::abs(std::log(cw_lo / ideal_cw))) ? c_hi : c_lo;
+                lm.cell_w = avail / lm.cols;
+                lm.thumb = std::clamp(fixed_thumb * (lm.cell_w / ideal_cw), 36.0f, 260.0f);
             } else {
                 float min_cw = std::max(fixed_thumb + 150.0f, 210.0f);
                 lm.cols = std::max(1, static_cast<int>(std::floor(avail / min_cw)));
@@ -755,6 +781,10 @@ PaneView::LayoutMetrics PaneView::compute_base_metrics() const {
             float avail = std::max(40.0f, lm.content_w - 8.0f);
             if (fixed_cols > 0) {
                 lm.cols = fixed_cols;
+                lm.cell_w = avail / lm.cols;
+                lm.thumb = std::clamp(lm.cell_w - 10.0f, 36.0f, 480.0f);
+            } else if (adaptive_size) {
+                lm.cols = pick_adaptive_cols(avail, fixed_thumb, 10.0f);
                 lm.cell_w = avail / lm.cols;
                 lm.thumb = std::clamp(lm.cell_w - 10.0f, 36.0f, 480.0f);
             } else {
@@ -2316,14 +2346,15 @@ void PaneView::on_mouse_move(int x, int y) {
 
 void PaneView::on_mouse_wheel(short delta, WPARAM keys) {
     if ((keys & MK_CONTROL) && m_config && m_config->view_mode != ViewMode::Text) {
-        // Ctrl + Mouse Wheel: zoom album art thumbnails (switches out of fixed-columns mode smoothly)
+        // Ctrl + Mouse Wheel: zoom album art thumbnails (preserves adaptive fill mode if active)
         LayoutMetrics old_lm = compute_layout();
         int cur_sz = (m_config->fixed_columns > 0) ? static_cast<int>(std::round(old_lm.thumb)) : m_config->thumb_size;
         int step = (delta > 0) ? 16 : -16;
         int next = std::clamp(cur_sz + step, 48, 320);
-        if (next != m_config->thumb_size || m_config->fixed_columns != 0) {
+        int next_fc = (m_config->fixed_columns == -1) ? -1 : 0;
+        if (next != m_config->thumb_size || m_config->fixed_columns != next_fc) {
             float ratio = (old_lm.total_h > 0.0f) ? (m_scroll_y / old_lm.total_h) : 0.0f;
-            m_config->fixed_columns = 0;
+            m_config->fixed_columns = next_fc;
             m_config->thumb_size = next;
             rebuild_visual_rows();
             LayoutMetrics new_lm = compute_layout();
