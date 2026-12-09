@@ -138,6 +138,9 @@ private:
     void toggle_stack_unfold(int section_idx);
 
     LayoutMetrics compute_base_metrics() const;
+    float art_bottom_title_step() const {
+        return std::max(12.0f, std::round(m_title_line_h * 0.92f));
+    }
     void rebuild_sections();
     void update_auto_expanded_stack();
     void rebuild_visual_rows();
@@ -187,6 +190,8 @@ private:
 
     HWND m_hwnd = nullptr;
     float m_dpi = 96.0f;
+    float m_title_line_h = 16.0f;
+    float m_sub_line_h = 14.0f;
     ThemeColors m_theme;
 
     std::vector<FacetGroup> m_groups;

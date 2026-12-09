@@ -122,7 +122,7 @@ void PaneView::set_theme(const ThemeColors& theme) {
         SetWindowTheme(m_hwnd, theme.is_dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
     }
     rebuild_text_formats();
-    invalidate();
+    on_layout_changed();
 }
 
 void PaneView::set_groups(std::vector<FacetGroup>&& groups, bool preserve_selection) {
@@ -326,8 +326,7 @@ LRESULT PaneView::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             if (m_dpi < 96.0f) m_dpi = 96.0f;
             if (m_rt) m_rt->SetDpi(m_dpi, m_dpi);
             rebuild_text_formats();
-            update_scrollbar();
-            invalidate();
+            on_layout_changed();
             return 0;
         }
         case WM_LBUTTONDOWN:
@@ -486,6 +485,20 @@ void PaneView::rebuild_text_formats() {
     m_font_center = make_fmt(font_size, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, false);
     m_font_center_small = make_fmt(std::max(9.0f, font_size - 1.5f), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, false);
     m_font_right  = make_fmt(std::max(9.0f, font_size - 1.0f), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false);
+
+    auto measure_line_h = [&](IDWriteTextFormat* fmt, float fallback) -> float {
+        if (!fmt) return fallback;
+        ComPtr<IDWriteTextLayout> layout;
+        if (SUCCEEDED(dw->CreateTextLayout(L"Ag", 2, fmt, 1000.0f, 100.0f, layout.GetAddressOf())) && layout) {
+            DWRITE_TEXT_METRICS tm = {};
+            if (SUCCEEDED(layout->GetMetrics(&tm)) && tm.height > 0.0f) {
+                return std::ceil(tm.height);
+            }
+        }
+        return fallback;
+    };
+    m_title_line_h = measure_line_h(m_font_center.Get(), 16.0f);
+    m_sub_line_h   = measure_line_h(m_font_center_small.Get(), 14.0f);
 }
 
 bool PaneView::is_grouping_active() const {
@@ -715,7 +728,10 @@ PaneView::LayoutMetrics PaneView::compute_base_metrics() const {
             }
             bool has_sub = !m_config->subtitle_pattern.empty() ||
                            (m_config->group_style == GroupStyle::Stacks && !m_config->group_pattern.empty());
-            lm.cell_h = lm.thumb + (has_sub ? 44.0f : 28.0f);
+            const float title_step = art_bottom_title_step();
+            const float text_h = has_sub ? (title_step + m_sub_line_h) : m_title_line_h;
+            // 7.0f art top offset (3px card margin + 4px top pad) + thumb + 4.0f gap + text_h + 4.0f bottom pad + 3.0f bottom card margin
+            lm.cell_h = lm.thumb + 7.0f + 4.0f + text_h + 4.0f + 3.0f;
             lm.pad_x = 4.0f;
             break;
         }
@@ -1524,16 +1540,17 @@ void PaneView::draw_stack_item(int section_idx, const D2D1_RECT_F& rc, float thu
         draw_stack_thumbnail(section_idx, art_box, expanded, badge_hovered);
 
         float label_top = art_box.bottom + 4.0f;
+        float title_step = art_bottom_title_step();
         if (m_font_center) {
             m_brush->SetColor(fg);
-            D2D1_RECT_F nrc = D2D1::RectF(card.left + 4.0f, label_top, card.right - 4.0f, label_top + 17.0f);
+            D2D1_RECT_F nrc = D2D1::RectF(card.left + 4.0f, label_top, card.right - 4.0f, label_top + m_title_line_h);
             m_rt->DrawTextW(sec.title.c_str(), static_cast<UINT32>(sec.title.size()), m_font_center.Get(), nrc, m_brush.Get());
         }
         if (m_font_center_small) {
             D2D1_COLOR_F sfg = fg;
             sfg.a = all_sel ? 0.85f : 0.65f;
             m_brush->SetColor(sfg);
-            D2D1_RECT_F src = D2D1::RectF(card.left + 4.0f, label_top + 16.0f, card.right - 4.0f, card.bottom - 2.0f);
+            D2D1_RECT_F src = D2D1::RectF(card.left + 4.0f, label_top + title_step, card.right - 4.0f, label_top + title_step + m_sub_line_h);
             m_rt->DrawTextW(sec.subtitle.c_str(), static_cast<UINT32>(sec.subtitle.size()), m_font_center_small.Get(), src, m_brush.Get());
         }
     } else if (m_config->view_mode == ViewMode::ArtRightLabels) {
@@ -1738,9 +1755,10 @@ void PaneView::draw_art_bottom_item(int idx, const D2D1_RECT_F& rc, float thumb,
     }
 
     float label_top = art_box.bottom + 4.0f;
+    float title_step = art_bottom_title_step();
     if (m_font_center) {
         m_brush->SetColor(fg);
-        D2D1_RECT_F nrc = D2D1::RectF(card.left + 4.0f, label_top, card.right - 4.0f, label_top + 17.0f);
+        D2D1_RECT_F nrc = D2D1::RectF(card.left + 4.0f, label_top, card.right - 4.0f, label_top + m_title_line_h);
         m_rt->DrawTextW(g.name.c_str(), static_cast<UINT32>(g.name.size()), m_font_center.Get(), nrc, m_brush.Get());
     }
 
@@ -1748,7 +1766,7 @@ void PaneView::draw_art_bottom_item(int idx, const D2D1_RECT_F& rc, float thumb,
         D2D1_COLOR_F sfg = fg;
         sfg.a = selected ? 0.85f : 0.65f;
         m_brush->SetColor(sfg);
-        D2D1_RECT_F src = D2D1::RectF(card.left + 4.0f, label_top + 16.0f, card.right - 4.0f, card.bottom - 2.0f);
+        D2D1_RECT_F src = D2D1::RectF(card.left + 4.0f, label_top + title_step, card.right - 4.0f, label_top + title_step + m_sub_line_h);
         m_rt->DrawTextW(g.subtitle.c_str(), static_cast<UINT32>(g.subtitle.size()), m_font_center_small.Get(), src, m_brush.Get());
     }
 }
